@@ -305,3 +305,49 @@ class TestFitNewsText:
         ta.analyze_weekly_trends(arts)
         assert seen['tokens'] <= ta.OPENAI_CONTEXT_TOKENS
         assert '1200. [전자신문]' in seen['prompt']   # 제목은 끝까지 들어간다
+
+
+class TestSaveStandardizationGaps:
+    """기존 공백 영역이 다시 나오면 naive first_detected − aware now 로 TypeError가 나
+    그 회차 저장이 통째로 취소되던 회귀 (2026-11-30 주간 실행 로그에서 발견)."""
+
+    def test_existing_gap_is_updated_without_timezone_error(self, monkeypatch):
+        import contextlib
+        import datetime
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import sessionmaker
+        import trend_analyzer as ta
+
+        engine = create_engine('sqlite://')
+        ta.StandardizationGap.__table__.create(engine)
+        Session = sessionmaker(bind=engine)
+
+        @contextlib.contextmanager
+        def session_scope():
+            session = Session()
+            try:
+                yield session
+                session.commit()
+            finally:
+                session.close()
+
+        monkeypatch.setattr(ta, 'get_db_session', session_scope)
+        errors = []
+        monkeypatch.setattr(ta, 'log_error', errors.append)
+
+        first = datetime.datetime(2026, 9, 1, 0, 0)  # DB에서 읽으면 시간대 없는 값
+        with session_scope() as s:
+            s.add(ta.StandardizationGap(area='6G 기술 표준화 선점 필요', report_date=first, priority='중',
+                                        months_open=0, first_detected=first, last_updated=first))
+
+        ta.save_standardization_gaps([
+            {'title': '6G', 'standardization_gap': '6G 기술 표준화 선점 필요', 'impact_level': '상'},
+            {'title': 'AI', 'standardization_gap': 'AI 에이전트 상호운용성', 'impact_level': '중'},
+        ])
+
+        assert errors == []
+        with session_scope() as s:
+            rows = {r.area: r for r in s.query(ta.StandardizationGap).all()}
+            assert set(rows) == {'6G 기술 표준화 선점 필요', 'AI 에이전트 상호운용성'}
+            old = rows['6G 기술 표준화 선점 필요']
+            assert old.priority == '상' and old.months_open >= 2 and old.last_updated > first

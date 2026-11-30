@@ -1486,13 +1486,23 @@ def load_recurring_issues(min_count: int = 2, limit: int = 20) -> List[Dict]:
 # ==============================================================================
 
 @performance_monitor
+def _naive_utc(value):
+    """시간대가 있으면 UTC로 바꾼 뒤 시간대를 떼고, 없으면 UTC로 보고 그대로 둔다."""
+    if value is None or value.tzinfo is None:
+        return value
+    return value.astimezone(datetime.timezone.utc).replace(tzinfo=None)
+
+
 def save_standardization_gaps(key_issues: List[Dict], report_type: str = 'weekly'):
     """
     핵심 이슈에서 표준화 공백(standardization_gap) 정보를 추출하여
     StandardizationGap 테이블에 누적 저장한다.
     """
     log_info("📐 표준화 갭 저장 중...")
-    now = datetime.datetime.now(datetime.timezone.utc)
+    # DateTime 칼럼은 시간대 없이(UTC 기준) 저장·조회된다. 예전엔 시간대 있는 now에서
+    # 조회한 naive first_detected를 빼다 TypeError가 나 그 회차 저장이 통째로 취소됐다
+    # (기존 공백 영역이 하나라도 다시 나오면 매번 실패, 2026-11-30 발견).
+    now = _naive_utc(datetime.datetime.now(datetime.timezone.utc))
     saved = 0
 
     try:
@@ -1512,7 +1522,7 @@ def save_standardization_gaps(key_issues: List[Dict], report_type: str = 'weekly
                     existing.last_updated = now
                     existing.months_open = max(
                         0,
-                        (now - (existing.first_detected or now)).days // 30
+                        (now - (_naive_utc(existing.first_detected) or now)).days // 30
                     )
                     # 중요도 격상 시 업데이트
                     _prio = {'상': 3, '중': 2, '하': 1}
