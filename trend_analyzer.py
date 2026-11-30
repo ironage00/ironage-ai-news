@@ -151,7 +151,7 @@ def _stratified_daily_sample(
     return sampled
 
 
-def _build_news_summaries(articles: List[Dict], enriched: set) -> List[str]:
+def _build_news_summaries(articles: List[Dict], enriched: set, snippet_len: int = 500) -> List[str]:
     """전체 기사를 번호 매겨 나열 — 어떤 기사도 목록에서 빠지지 않는다(제목 단위 전체 커버).
     enriched(주로 _stratified_daily_sample 결과의 id() 집합)에 포함된 기사만
     분석 스니펫(최대 500자)을 덧붙여 프롬프트 크기를 관리한다.
@@ -163,10 +163,49 @@ def _build_news_summaries(articles: List[Dict], enriched: set) -> List[str]:
     summaries = []
     for i, article in enumerate(articles, 1):
         summary = f"{i}. [{article.get('source', 'Unknown')}] {article.get('title', '')}"
-        if id(article) in enriched and article.get('analysis_result'):
-            summary += f"\n   분석: {article['analysis_result'][:500]}"
+        if snippet_len > 0 and id(article) in enriched and article.get('analysis_result'):
+            summary += f"\n   분석: {article['analysis_result'][:snippet_len]}"
         summaries.append(summary)
     return summaries
+
+
+# GPT-4o 입력 한도(토큰). 입력 + 출력(max_tokens)이 이 값을 넘으면 400 오류로 분석 전체가 실패한다.
+OPENAI_CONTEXT_TOKENS = 128000
+PROMPT_SAFETY_TOKENS = 4000
+SNIPPET_LENGTHS = (500, 350, 250, 150, 80, 0)
+
+
+def _count_tokens(text: str) -> int:
+    """GPT-4o 토큰 수. tiktoken이 없으면 글자 수로 센다(한국어는 실제보다 크게 잡혀 안전한 쪽)."""
+    try:
+        import tiktoken
+        return len(tiktoken.get_encoding("o200k_base").encode(text))
+    except Exception:
+        return len(text)
+
+
+def _fit_news_text(articles: List[Dict], enriched: set, build_prompt, budget_tokens: int,
+                   count=_count_tokens) -> Tuple[str, int]:
+    """프롬프트가 budget_tokens 안에 들도록 분석 스니펫 길이를 줄여 뉴스 목록을 만든다.
+
+    Why: 주간 기사가 1,100건 안팎을 넘자 전체 제목 + 스니펫 290건×500자가 GPT-4o
+    입력 한도(128k)를 넘어 분석이 통째로 실패했고, 보고서에 '트렌드 분석 중 오류'만
+    남았다(2026-11-16·11-30 주간 보고서, 2026-11-30 발견). 제목은 끝까지 모두 넣고
+    스니펫 길이만 500 → 0자로 줄인다. 제목만으로도 넘치면 뒤(오래된) 기사부터 뺀다.
+    반환: (뉴스 목록 텍스트, 사용한 스니펫 길이; 제목을 뺐으면 -1)."""
+    for snippet_len in SNIPPET_LENGTHS:
+        text = "\n".join(_build_news_summaries(articles, enriched, snippet_len))
+        if count(build_prompt(text)) <= budget_tokens:
+            return text, snippet_len
+    lines = _build_news_summaries(articles, enriched, 0)
+    low, high = 0, len(lines)
+    while low < high:  # 들어가는 최대 제목 수
+        mid = (low + high + 1) // 2
+        if count(build_prompt("\n".join(lines[:mid]))) <= budget_tokens:
+            low = mid
+        else:
+            high = mid - 1
+    return "\n".join(lines[:low]), -1
 
 
 # 단별 최소 분석 스니펫 확보 건수(최근순)
@@ -266,11 +305,9 @@ def analyze_weekly_trends(articles: List[Dict]) -> Dict:
     # 독점해 위성통신·6G 등 특정 단(전파네트워크표준단) 주제가 배제되므로,
     # 단별 최소 확보를 먼저 하고 남는 슬롯만 날짜별 상한으로 채운다.
     enriched_ids = _unit_balanced_enriched_ids(articles)
-    news_summaries = _build_news_summaries(articles, enriched_ids)
 
-    news_text = "\n".join(news_summaries)
-
-    initial_prompt = f"""
+    def build_initial_prompt(news_text: str) -> str:
+        return f"""
 당신은 TTA(한국정보통신기술협회) 수석 전략 컨설턴트입니다.
 아래 주간 ICT 뉴스를 분석하여 보직자용 전략 인사이트 보고서 초안을 JSON으로 작성하십시오.
 
@@ -351,6 +388,15 @@ def analyze_weekly_trends(articles: List[Dict]) -> Dict:
 - outlook은 반드시 5개 이상, 각 항목에 구체적 기업·기술·정책 언급
 """
 
+    weekly_max_tokens = 10000
+    initial_system = "당신은 ICT/통신 업계 전문 애널리스트입니다. JSON 형식으로만 응답하세요."
+    budget = OPENAI_CONTEXT_TOKENS - weekly_max_tokens - PROMPT_SAFETY_TOKENS - _count_tokens(initial_system)
+    news_text, snippet_len = _fit_news_text(articles, enriched_ids, build_initial_prompt, budget)
+    initial_prompt = build_initial_prompt(news_text)
+    if snippet_len != 500:
+        log_warning(f"⚠️ 주간 프롬프트를 입력 한도에 맞춤: 기사 {len(articles)}건, 스니펫 {snippet_len}자"
+                    f"{' (제목 일부 제외)' if snippet_len < 0 else ''}, 약 {_count_tokens(initial_prompt):,}토큰")
+
     def build_validation_prompt(initial: Dict) -> str:
         return f"""
 당신은 ICT 표준화 전략 전문가입니다.
@@ -375,7 +421,6 @@ def analyze_weekly_trends(articles: List[Dict]) -> Dict:
 동일한 JSON 스키마로 최종본만 반환하십시오.
 """
 
-    initial_system = "당신은 ICT/통신 업계 전문 애널리스트입니다. JSON 형식으로만 응답하세요."
     validation_system = "당신은 ICT 표준화 전략 전문가입니다. 검증 후 JSON 형식으로만 응답하세요."
 
     analysis_result = _run_dual_ai_analysis(
@@ -383,7 +428,7 @@ def analyze_weekly_trends(articles: List[Dict]) -> Dict:
         validation_prompt_builder=build_validation_prompt,
         initial_system=initial_system,
         validation_system=validation_system,
-        max_tokens_initial=10000,
+        max_tokens_initial=weekly_max_tokens,
         max_tokens_validation=8000,
     )
 
