@@ -20,6 +20,7 @@ google-auth-httplib2>=0.1.1
 
 # AI
 openai>=1.12.0
+tiktoken>=0.7.0            # 주간 보고서 프롬프트 토큰 수 계산(GPT-4o 입력 한도 맞춤)
 anthropic>=0.18.0           # Claude API
 google-generativeai>=0.3.0  # Gemini API
 

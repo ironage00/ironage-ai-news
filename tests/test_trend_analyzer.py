@@ -254,3 +254,54 @@ class TestResolveArticleLinks:
     def test_short_title_is_not_guessed(self):
         from trend_analyzer import _resolve_article_links
         assert _resolve_article_links(['6G'], self.MAP)[0]['link'] == ''
+
+
+class TestFitNewsText:
+    """주간 프롬프트 입력 한도 맞춤 (2026-11-30: 1,094·1,173건 주에 GPT-4o 128k 한도 초과로
+    보고서 본문이 '트렌드 분석 중 오류'만 남은 회귀)."""
+
+    @staticmethod
+    def _articles(n):
+        return [{'source': 'S', 'title': f'제목{i:04d}', 'analysis_result': '가' * 600} for i in range(n)]
+
+    def test_keeps_full_snippets_when_it_fits(self):
+        from trend_analyzer import _fit_news_text
+        arts = self._articles(10)
+        text, used = _fit_news_text(arts, {id(a) for a in arts}, lambda t: t, budget_tokens=10_000, count=len)
+        assert used == 500 and text.count('분석: ') == 10
+
+    def test_shrinks_snippets_but_keeps_every_title(self):
+        from trend_analyzer import _fit_news_text
+        arts = self._articles(40)
+        text, used = _fit_news_text(arts, {id(a) for a in arts}, lambda t: 'P' * 100 + t, budget_tokens=8_000, count=len)
+        assert 0 < used < 500 and len(text) + 100 <= 8_000
+        assert all(f'제목{i:04d}' in text for i in range(40))
+
+    def test_drops_oldest_titles_only_as_last_resort(self):
+        from trend_analyzer import _fit_news_text
+        arts = self._articles(100)
+        text, used = _fit_news_text(arts, set(), lambda t: t, budget_tokens=300, count=len)
+        assert used == -1 and len(text) <= 300
+        assert '제목0000' in text and '제목0099' not in text
+
+    def test_weekly_prompt_stays_under_context_limit(self, monkeypatch):
+        """실제 analyze_weekly_trends 경로: 1,200건(스니펫 600자)이어도 GPT 호출 프롬프트가 한도 안."""
+        import trend_analyzer as ta
+        seen = {}
+        monkeypatch.setattr(ta, 'get_all_units', lambda: [{'id': 1}, {'id': 2}, {'id': 3}, {'id': 4}])
+        monkeypatch.setattr(ta, 'track_issue_continuity', lambda *a, **k: [])
+        monkeypatch.setattr(ta, 'save_standardization_gaps', lambda *a, **k: None)
+
+        def fake_run(initial_prompt, initial_system, max_tokens_initial, **kwargs):
+            seen['tokens'] = ta._count_tokens(initial_system) + ta._count_tokens(initial_prompt) + max_tokens_initial
+            seen['prompt'] = initial_prompt
+            return {'key_issues': []}
+
+        monkeypatch.setattr(ta, '_run_dual_ai_analysis', fake_run)
+        arts = [{'source': '전자신문', 'title': f'6G 위성통신 표준화 동향 기사 제목 {i}번 — 국내외 주요 기업 발표',
+                 'link': f'https://n/{i}', 'collected_at': f'2026-11-{24 + i % 7:02d} 09:00',
+                 'unit_id': 1 + i % 4, 'analysis_result': '한국 이동통신 표준화 동향 분석 내용 ' * 40}
+                for i in range(1200)]
+        ta.analyze_weekly_trends(arts)
+        assert seen['tokens'] <= ta.OPENAI_CONTEXT_TOKENS
+        assert '1200. [전자신문]' in seen['prompt']   # 제목은 끝까지 들어간다
