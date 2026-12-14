@@ -26,9 +26,17 @@ def test_links(monkeypatch):
     assert query == {"page": ["qa"], "q": ["6G & 주파수?"]}
 
 
-def test_titles_are_escaped():
-    out = mail_portal.portal_strip_html([{"title": "<script>x</script> 기사"}])
-    assert "<script>" not in out and "&lt;script&gt;" in out
+def test_titles_drop_tags_and_escape_the_rest():
+    out = mail_portal.portal_strip_html([{"title": "New <b>ITU</b> &lt;b&gt;6G&lt;/b&gt; R&D <3 \"기사\""}])
+    assert "New ITU 6G R&amp;D &lt;3 &quot;기사&quot;" in out
+    assert "&lt;b&gt;" not in out and "%3Cb%3E" not in out
+
+
+def test_one_line_title():
+    assert mail_portal._one_line("6G가 판도 바꾼다 [사이언...") == "6G가 판도 바꾼다"
+    assert mail_portal._one_line("[단독] 짧은 제목") == "[단독] 짧은 제목"
+    assert mail_portal._one_line("가" * 40) == "가" * 35 + "…"
+    assert mail_portal._one_line("a" * 70) == "a" * 70
 
 
 def test_strip_without_articles_has_no_issue_heading():
@@ -87,7 +95,7 @@ def test_newsletter_adds_portal_box_and_keeps_existing_layout(sent):
                                          include_daily_brief=True) is True
     parts = {p.get_content_type(): p for p in sent[0].walk()}
     body = parts["text/html"].get_payload(decode=True).decode("utf-8")
-    issues = body[body.index("오늘의 이슈"):body.index("제목을 누르면")]
+    issues = body[body.index("오늘의 이슈</td>"):body.index('class="doc-link-section"')]
     assert issues.index("중요한 기사") < issues.index("낮은 기사")
     assert body.index("TODAY'S INTELLIGENCE BRIEF") < body.index("포털 열기") < body.index("https://docs.example/d")
     for kept in ('class="daily-brief"', 'class="brief-bottom-row"', 'class="doc-link-button"', 'class="news-header"'):
@@ -102,5 +110,5 @@ def test_newsletter_uses_issues_from_all_units(sent):
                                          portal_issues=[_article("타 단 기사", "Critical")]) is True
     html_part = next(p for p in sent[0].walk() if p.get_content_type() == "text/html")
     body = html_part.get_payload(decode=True).decode("utf-8")
-    issues = body[body.index("오늘의 이슈"):body.index("제목을 누르면")]
+    issues = body[body.index("오늘의 이슈</td>"):body.index('class="doc-link-section"')]
     assert "타 단 기사" in issues and "전파단 기사" not in issues

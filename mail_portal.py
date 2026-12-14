@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import html
 import os
+import re
 from pathlib import Path
 from urllib.parse import quote
 
@@ -15,6 +16,8 @@ LOGO_PATH = Path(__file__).resolve().parent / "assets" / "mail_portal_logo.png"
 LOGO_CID = "ict-standards-times-logo"
 PORTAL_NAME = "ICT Standards Times"
 ISSUE_LIMIT = 5
+# 뉴스 검색이 제목에 넣어 주는 <b>…</b> 같은 태그
+_TAG = re.compile(r"</?[a-zA-Z][^<>]*>")
 FONT = "font-family:'Malgun Gothic','Apple SD Gothic Neo','Noto Sans KR',sans-serif;"
 _TABLE = 'role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"'
 
@@ -28,16 +31,25 @@ def portal_link(page: str = "", question: str = "") -> str:
 
 
 def _clean(value) -> str:
-    return " ".join(html.unescape(str(value or "")).split())
-
-
-def _text(value) -> str:
-    return html.escape(_clean(value))
+    return " ".join(_TAG.sub("", html.unescape(str(value or ""))).split())
 
 
 def _short(value, limit: int) -> str:
     text = _clean(value)
     return text if len(text) <= limit else text[:limit].rstrip(" .…") + "…"
+
+
+def _one_line(title, width: int = 70) -> str:
+    """메일 한 줄에 들어가는 제목(한글 2칸·영문 1칸). 이미 잘려 온 제목의 '[사이언...' 같은 꼬리는 뗀다."""
+    text = _clean(title)
+    if text.endswith(("...", "…")):
+        text = re.sub(r"\s*[\[(][^\])]*(?:\.{3}|…)$", "", text) or text
+    used = 0
+    for index, char in enumerate(text):
+        used += 1 if ord(char) < 0x1100 else 2
+        if used > width:
+            return text[:index].rstrip(" .…") + "…"
+    return text
 
 
 def question_link(title) -> str:
@@ -80,31 +92,30 @@ def pick_issues(by_unit: dict, rank, same_event, limit: int = ISSUE_LIMIT) -> li
 
 
 def portal_strip_html(articles: list) -> str:
-    """브리프 바로 아래 포털 칸: 로고·포털 열기·오늘의 이슈 제목·메뉴 링크."""
-    link = f"color:#16181d;{FONT}text-decoration:underline;"
-    issues = "".join(
-        f'<tr><td style="padding:8px 0;border-top:1px solid #ecd9a4;{FONT}font-size:15px;line-height:1.5;">'
-        f'<a href="{question_link(title)}" target="_blank" style="color:#16181d;text-decoration:none;font-weight:700;">'
-        f'{html.escape(_short(title, 60))}</a></td></tr>'
-        for title in issue_titles(articles))
-    issue_block = (
-        f'<tr><td colspan="2" style="padding-top:18px;"><div style="{FONT}font-size:15px;font-weight:700;color:#a3271f;'
-        f'padding-bottom:6px;">오늘의 이슈</div><table {_TABLE}>{issues}</table>'
-        f'<div style="{FONT}font-size:13px;line-height:1.6;color:#5b5236;padding:8px 0 0;border-top:1px solid #ecd9a4;">'
-        '제목을 누르면 포털 질문형 분석실에서 관련 기사를 찾아볼 수 있습니다.</div></td></tr>') if issues else ""
-    menu = "&emsp;".join(
-        f'<a href="{html.escape(portal_link(page))}" target="_blank" style="{link}font-size:14px;font-weight:700;white-space:nowrap;">{label}</a>'
-        for page, label in (("trends", "키워드 레이더"), ("weekly", "주간 브리핑"), ("qa", "질문형 분석실")))
-    logo = (f'<img src="cid:{LOGO_CID}" width="270" alt="{PORTAL_NAME}" style="display:block;border:0;width:270px;max-width:100%;'
-            'height:auto;font-size:22px;font-weight:700;color:#16181d;">'
-            if LOGO_PATH.exists() else f'<b style="font-size:22px;color:#16181d;">{PORTAL_NAME}</b>')
+    """브리프 바로 아래 포털 칸(낮은 높이): 윗줄 로고·메뉴·포털 열기, 아래 오늘의 이슈 제목."""
     home = html.escape(portal_link())
+    logo = (f'<img src="cid:{LOGO_CID}" width="190" alt="{PORTAL_NAME}" style="display:block;border:0;width:190px;max-width:100%;'
+            'height:auto;font-size:18px;font-weight:700;color:#16181d;">'
+            if LOGO_PATH.exists() else f'<b style="font-size:18px;color:#16181d;">{PORTAL_NAME}</b>')
+    menu = "&ensp;".join(
+        f'<a href="{html.escape(portal_link(page))}" target="_blank" style="color:#16181d;{FONT}font-size:13px;'
+        f'text-decoration:underline;white-space:nowrap;">{label}</a>'
+        for page, label in (("trends", "키워드 레이더"), ("weekly", "주간 브리핑"), ("qa", "질문형 분석실")))
+    issues = "".join(
+        f'<div style="{FONT}font-size:14px;line-height:1.35;padding:2px 0;">'
+        f'<a href="{question_link(title)}" target="_blank" style="color:#16181d;text-decoration:none;">'
+        f'{html.escape(_one_line(title))}</a></div>'
+        for title in issue_titles(articles))
+    issue_row = (
+        f'<table {_TABLE} style="margin-top:8px;"><tr>'
+        f'<td width="86" style="vertical-align:top;{FONT}font-size:14px;line-height:1.35;font-weight:700;color:#a3271f;'
+        f'padding:2px 0;white-space:nowrap;">오늘의 이슈</td><td style="vertical-align:top;">{issues}</td></tr></table>') if issues else ""
     return (
         f'<table {_TABLE} style="background-color:#fff7e0;border-bottom:1px solid #ecd9a4;">'
-        f'<tr><td style="padding:22px 32px 18px;"><table {_TABLE}>'
-        f'<tr><td style="vertical-align:middle;"><a href="{home}" target="_blank" style="text-decoration:none;">{logo}</a>'
-        f'<div style="{FONT}font-size:14px;line-height:1.6;color:#16181d;padding-top:8px;">전체 순위와 지난 기사, 주간 브리핑은 포털에서 볼 수 있습니다.</div></td>'
-        '<td width="128" align="right" style="vertical-align:middle;padding-left:12px;">'
+        f'<tr><td style="padding:10px 32px;"><table {_TABLE}><tr>'
+        f'<td style="vertical-align:middle;"><a href="{home}" target="_blank" style="text-decoration:none;">{logo}</a></td>'
+        f'<td align="right" style="vertical-align:middle;padding-left:12px;">{menu}</td>'
+        '<td width="92" align="right" style="vertical-align:middle;padding-left:12px;">'
         f'<a href="{home}" target="_blank" style="display:inline-block;background-color:#16181d;color:#ffffff;{FONT}'
-        'font-size:15px;font-weight:700;text-decoration:none;border-radius:6px;padding:13px 20px;white-space:nowrap;">포털 열기</a></td></tr>'
-        f'{issue_block}<tr><td colspan="2" style="padding-top:14px;">{menu}</td></tr></table></td></tr></table>')
+        'font-size:13px;font-weight:700;text-decoration:none;border-radius:5px;padding:7px 14px;white-space:nowrap;">포털 열기</a></td>'
+        f'</tr></table>{issue_row}</td></tr></table>')
