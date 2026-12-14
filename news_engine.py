@@ -51,9 +51,12 @@ except ImportError:
 # 이메일
 import smtplib
 from email.mime.multipart import MIMEMultipart
+from email.mime.image import MIMEImage
 from email.mime.text import MIMEText
 from email.utils import formatdate
 from email.header import Header
+
+import mail_portal
 
 # 날짜 처리
 from dateutil import parser as date_parser
@@ -5141,32 +5144,6 @@ def send_gmail_report(
     # ─── 팩트 전용 일일 브리프 HTML 생성 (일일 뉴스레터 전용) ────────────
     _brief = _generate_daily_brief(sorted_data) if include_daily_brief else {}
     if _brief:
-        _groups_rows = ''
-        for _idx, _group in enumerate(_brief.get('groups', [])[:4], 1):
-            _groups_rows += (
-                f'<li class="brief-fact-item">'
-                f'<span class="brief-fact-num">{_idx}</span>'
-                f'{_group}'
-                f'</li>'
-            )
-        _sc = _brief.get('sector_counts', {})
-        _sc_total = max(sum(_sc.values()), 1)
-        _sector_rows = ''
-        for _sname, _cnt in _sc.items():
-            _pct = round(_cnt / _sc_total * 100)
-            _sector_rows += (
-                f'<div class="brief-sector-bar">'
-                f'<span class="brief-sector-label">{_sname}</span>'
-                f'<div class="brief-bar-track">'
-                f'<div class="brief-bar-fill" style="width:{_pct}%"></div>'
-                f'</div>'
-                f'<span class="brief-sector-count">{_cnt}</span>'
-                f'</div>'
-            )
-        _kw_tags = ''.join(
-            f'<span class="kw-tag">{kw}</span>'
-            for kw in _brief.get('top_keywords', [])
-        )
         # β active 모드: 내러티브 문단을 브리프 최상단에 삽입
         _narr_block = ''
         if narrative_text:
@@ -5175,61 +5152,21 @@ def send_gmail_report(
                 'background:#f8fbfd;margin:0 0 12px 0;font-size:14px;line-height:1.6">'
                 + _esc(narrative_text).replace('\n', '<br>') + '</div>'
             )
-        brief_html = (
-            '<div class="daily-brief">'
-            '<div class="brief-badge">TODAY\'S INTELLIGENCE BRIEF</div>'
-            f'{_narr_block}'
-            f'<ul class="brief-fact-list">{_groups_rows}</ul>'
-            '<div class="brief-bottom-row">'
-            f'<div class="brief-panel"><div class="brief-panel-title">분야별 분포</div>{_sector_rows}</div>'
-            f'<div class="brief-panel"><div class="brief-panel-title">오늘의 주요 키워드</div>'
-            f'<div class="brief-keywords">{_kw_tags}</div></div>'
-            '</div>'
-            f'<div class="brief-footer">생성: {_brief.get("generated_at", "")} | 총 {_brief.get("total", 0)}건 분석</div>'
-            '</div>'
-        )
+        brief_html = mail_portal.brief_html(_brief.get('groups', [])[:4], _narr_block)
     else:
         brief_html = ''
 
     # ─── 타 단 동향 HTML 생성 ────────────────────────────────────────────
     _UNIT_HEADER_COLORS = {
-        'standards_planning':   'linear-gradient(90deg,#1e3a5f,#2563eb)',
-        'standards_innovation': 'linear-gradient(90deg,#14532d,#16a34a)',
-        'ai_convergence':       'linear-gradient(90deg,#78350f,#d97706)',
-        'radio_network':        'linear-gradient(90deg,#4c1d95,#7c3aed)',
+        'standards_planning':   '#2158c7',
+        'standards_innovation': '#157a3c',
+        'ai_convergence':       '#b45309',
+        'radio_network':        '#6d28d9',
     }
-    if other_units_briefs:
-        _unit_cards = ''
-        for _ub in other_units_briefs:
-            _ub_display = _ub.get('display', '')
-            _ub_name    = _ub.get('name', '')
-            _ub_data    = _ub.get('data', {})
-            _ub_total   = _ub_data.get('total', 0)
-            _ub_color   = _UNIT_HEADER_COLORS.get(_ub_name, 'linear-gradient(90deg,#334155,#475569)')
-            _ub_groups  = _ub_data.get('groups', [])
-            _group_rows = ''.join(
-                f'<li class="ou-fact-item">{g}</li>' for g in _ub_groups[:3]
-            ) or '<li class="ou-fact-item ou-empty">분석 결과 없음</li>'
-            _unit_cards += (
-                f'<div class="ou-card">'
-                f'<div class="ou-card-header" style="background:{_ub_color};">'
-                f'<span class="ou-unit-name">{_ub_display}</span>'
-                f'<span class="ou-unit-count">{_ub_total}건</span>'
-                f'</div>'
-                f'<ul class="ou-fact-list">{_group_rows}</ul>'
-                f'</div>'
-            )
-        other_units_html = (
-            '<div class="other-units-wrap">'
-            '<div class="ou-header">'
-            '<span class="ou-title">📡 타 단 동향 요약</span>'
-            '<span class="ou-note">각 단 키워드 기반 분류·분석 결과</span>'
-            '</div>'
-            f'<div class="ou-grid">{_unit_cards}</div>'
-            '</div>'
-        )
-    else:
-        other_units_html = ''
+    other_units_html = (
+        mail_portal.other_units_html(other_units_briefs, _UNIT_HEADER_COLORS) if other_units_briefs else ''
+    )
+    portal_html = mail_portal.portal_strip_html(sorted_data)
 
     IMPACT_HTML_COLOR = {
         'Critical': '#dc2626',
@@ -5319,20 +5256,19 @@ def send_gmail_report(
         _rank_display = data.get('_original_rank', i + 1)
         news_items_html += f"""
         <div class="news-card" style="border-top:3px solid {impact_color};">
-            <div class="news-header">
-                <div class="news-number" style="background:{impact_color};">{_rank_display}</div>
-                <div class="news-title-container">
-                    <div style="margin-bottom:4px;">
-                        <span style="display:inline-block;background:{impact_bg};color:{impact_color};border:1px solid {impact_color};border-radius:12px;padding:2px 10px;font-size:12px;font-weight:700;">{impact_icon} {impact_level}</span>
-                    </div>
-                    <h3 class="news-title">{data['title']}</h3>
-                    <div class="news-meta">
-                        <span class="meta-item">📰 {data['source']}</span>
-                        <span class="meta-item">📅 {data['published']}</span>
-                        <a href="{data['link']}" class="news-link" target="_blank">원문 보기 →</a>
-                    </div>
-                </div>
-            </div>
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#fafbfc;border-bottom:1px solid #e9ecef;">
+                <tr>
+                    <td width="34" align="center" style="vertical-align:top;padding:20px 0 18px 18px;font-size:20px;font-weight:700;color:{impact_color};">{_rank_display}</td>
+                    <td style="vertical-align:top;padding:18px 20px;">
+                        <span style="display:inline-block;background:{impact_bg};color:{impact_color};border:1px solid {impact_color};border-radius:12px;padding:2px 10px;font-size:12px;font-weight:700;margin-bottom:6px;">{impact_icon} {impact_level}</span>
+                        <h3 class="news-title">{data['title']}</h3>
+                        <div class="news-meta">{data['source']} · {data['published']}</div>
+                        <div style="font-size:14px;margin-top:8px;">
+                            <a href="{data['link']}" target="_blank" style="color:#16181d;text-decoration:underline;">원문 보기</a>&emsp;<a href="{mail_portal.question_link(data['title'])}" target="_blank" style="color:#234483;font-weight:700;text-decoration:underline;">관련 기사 더 찾기 (포털) →</a>
+                        </div>
+                    </td>
+                </tr>
+            </table>
 
             <div class="analysis-container">
                 <div class="analysis-section main-content">
@@ -5401,7 +5337,7 @@ def send_gmail_report(
         }
         
         .email-wrapper {
-            max-width: 900px;
+            max-width: 720px;
             margin: 0 auto;
             background: white;
             border-radius: 10px;
@@ -5410,24 +5346,13 @@ def send_gmail_report(
         }
         
         .header {
-            background: linear-gradient(135deg, #1e3c72 0%, #2a5298 100%);
+            background: #234483;
             padding: 35px;
             text-align: center;
             position: relative;
             overflow: hidden;
         }
-        
-        .header::before {
-            content: '';
-            position: absolute;
-            top: 0;
-            left: 0;
-            right: 0;
-            bottom: 0;
-            background: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 320"><path fill="%23ffffff" fill-opacity="0.1" d="M0,96L48,112C96,128,192,160,288,160C384,160,480,128,576,112C672,96,768,96,864,112C960,128,1056,160,1152,160C1248,160,1344,128,1392,112L1440,96L1440,320L1392,320C1344,320,1248,320,1152,320C1056,320,960,320,864,320C768,320,672,320,576,320C480,320,384,320,288,320C192,320,96,320,48,320L0,320Z"></path></svg>') no-repeat bottom;
-            background-size: cover;
-        }
-        
+
         .header h1 {
             font-size: 26px;
             font-weight: 700;
@@ -5437,45 +5362,7 @@ def send_gmail_report(
             position: relative;
             z-index: 1;
         }
-        
-        .header-subtitle {
-            font-size: 14px;
-            color: rgba(255,255,255,0.95);
-            font-style: italic;
-            background: rgba(255,255,255,0.15);
-            padding: 8px 20px;
-            border-radius: 20px;
-            display: inline-block;
-            backdrop-filter: blur(10px);
-            position: relative;
-            z-index: 1;
-        }
-        
-        .doc-link-section {
-            background: linear-gradient(135deg, #f5f7fa 0%, #c3cfe2 100%);
-            padding: 25px;
-            text-align: center;
-            border-bottom: 1px solid #e9ecef;
-        }
-        
-        .doc-link-button {
-            display: inline-block;
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-            color: white;
-            padding: 12px 35px;
-            border-radius: 25px;
-            text-decoration: none;
-            font-weight: 500;
-            font-size: 15px;
-            transition: all 0.3s ease;
-            box-shadow: 0 4px 15px rgba(102, 126, 234, 0.4);
-        }
-        
-        .doc-link-button:hover {
-            transform: translateY(-2px);
-            box-shadow: 0 6px 20px rgba(102, 126, 234, 0.5);
-        }
-        
+
         .news-container {
             padding: 30px;
         }
@@ -5494,35 +5381,7 @@ def send_gmail_report(
             box-shadow: 0 4px 16px rgba(0,0,0,0.1);
             transform: translateY(-2px);
         }
-        
-        .news-header {
-            display: flex;
-            padding: 20px;
-            background: #fafbfc;
-            border-bottom: 1px solid #e9ecef;
-            align-items: center;
-        }
-        
-        .news-number {
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-            color: white;
-            width: 40px;
-            height: 40px;
-            border-radius: 50%;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-weight: 700;
-            font-size: 16px;
-            margin-right: 15px;
-            flex-shrink: 0;
-            box-shadow: 0 3px 10px rgba(102, 126, 234, 0.3);
-        }
-        
-        .news-title-container {
-            flex: 1;
-        }
-        
+
         .news-title {
             font-size: 17px;
             font-weight: 600;
@@ -5532,43 +5391,17 @@ def send_gmail_report(
         }
         
         .news-meta {
-            display: flex;
-            gap: 15px;
             font-size: 13px;
-            color: #6c757d;
+            color: #5b626b;
         }
-        
-        .meta-item {
-            display: flex;
-            align-items: center;
-            gap: 4px;
-        }
-        
-        .news-link {
-            color: #667eea;
-            text-decoration: none;
-            font-weight: 500;
-            transition: color 0.3s ease;
-        }
-        
-        .news-link:hover {
-            color: #764ba2;
-            text-decoration: underline;
-        }
-        
+
         .analysis-container {
             padding: 20px;
             display: grid;
-            grid-template-columns: 1fr 1fr;
+            grid-template-columns: 1fr;
             gap: 15px;
         }
-        
-        @media (max-width: 768px) {
-            .analysis-container {
-                grid-template-columns: 1fr;
-            }
-        }
-        
+
         .analysis-section {
             background: #f8f9fa;
             border-radius: 10px;
@@ -5734,102 +5567,6 @@ def send_gmail_report(
                 font-size: 14px;
             }
         }
-
-        /* ── Daily Brief Section ───────────────────────────── */
-        .daily-brief {
-            background: linear-gradient(135deg, #0f2027 0%, #203a43 50%, #2c5364 100%);
-            padding: 28px 32px;
-            border-bottom: 3px solid #f59e0b;
-        }
-        .brief-badge {
-            display: inline-block;
-            background: #f59e0b;
-            color: #0f2027;
-            font-size: 10px;
-            font-weight: 700;
-            letter-spacing: 1.5px;
-            padding: 3px 10px;
-            border-radius: 20px;
-            margin-bottom: 10px;
-            text-transform: uppercase;
-        }
-        .brief-fact-list { list-style: none; margin: 12px 0 16px; padding: 0; }
-        .brief-fact-item {
-            color: #e2e8f0; font-size: 13.5px; line-height: 1.7;
-            padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.08);
-        }
-        .brief-fact-item:last-child { border-bottom: none; }
-        .brief-fact-num {
-            display: inline-block; width: 20px; height: 20px;
-            background: rgba(245,158,11,0.2); border: 1px solid rgba(245,158,11,0.45);
-            border-radius: 50%; text-align: center; line-height: 20px;
-            font-size: 11px; font-weight: 700; color: #fcd34d;
-            margin-right: 8px; vertical-align: middle;
-        }
-        .brief-bottom-row {
-            display: table; width: 100%;
-            border-collapse: separate; border-spacing: 10px 0;
-            margin-top: 4px;
-        }
-        .brief-panel {
-            display: table-cell; width: 50%;
-            background: rgba(255,255,255,0.07);
-            border-radius: 8px; padding: 14px 16px; vertical-align: top;
-        }
-        .brief-panel-title {
-            color: #f59e0b; font-size: 11px; font-weight: 700;
-            letter-spacing: 1px; text-transform: uppercase; margin-bottom: 10px;
-        }
-        .brief-sector-bar { display: flex; align-items: center; margin-bottom: 7px; }
-        .brief-sector-label { color: #94a3b8; font-size: 11.5px; min-width: 78px; }
-        .brief-bar-track { flex: 1; background: rgba(255,255,255,0.1); border-radius: 3px; height: 6px; margin: 0 8px; }
-        .brief-bar-fill  { height: 6px; border-radius: 3px; background: linear-gradient(90deg, #f59e0b, #fbbf24); }
-        .brief-sector-count { color: #f59e0b; font-size: 11px; font-weight: 700; min-width: 18px; text-align: right; }
-        .brief-keywords { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
-        .kw-tag {
-            background: rgba(255,255,255,0.1); color: #e2e8f0;
-            font-size: 11px; padding: 3px 9px; border-radius: 12px;
-            border: 1px solid rgba(255,255,255,0.15);
-        }
-        .brief-footer { color: #64748b; font-size: 11px; text-align: right; margin-top: 10px; }
-        /* ── 타 단 동향 섹션 ── */
-        .other-units-wrap {
-            background: #f8fafc;
-            border-bottom: 1px solid #e2e8f0;
-            padding: 20px 26px;
-        }
-        .ou-header {
-            display: flex; align-items: center; gap: 10px; margin-bottom: 14px;
-        }
-        .ou-title { font-size: 13px; font-weight: 700; color: #1e293b; }
-        .ou-note  { font-size: 11.5px; color: #94a3b8; }
-        .ou-grid  {
-            display: table; width: 100%; border-collapse: separate; border-spacing: 12px 0;
-        }
-        .ou-card  {
-            display: table-cell; width: 33.3%;
-            background: white; border: 1px solid #e2e8f0;
-            border-radius: 10px; overflow: hidden;
-            box-shadow: 0 1px 4px rgba(0,0,0,0.05);
-            vertical-align: top;
-        }
-        .ou-card-header {
-            display: flex; justify-content: space-between; align-items: center;
-            padding: 9px 13px;
-        }
-        .ou-unit-name  { font-size: 12px; font-weight: 700; color: white; }
-        .ou-unit-count {
-            font-size: 11px; font-weight: 600; color: rgba(255,255,255,0.85);
-            background: rgba(255,255,255,0.2); padding: 2px 7px; border-radius: 10px;
-        }
-        .ou-fact-list  { list-style: none; margin: 0; padding: 10px 13px; }
-        .ou-fact-item  {
-            font-size: 12px; color: #374151; line-height: 1.6;
-            padding: 5px 0; border-bottom: 1px solid #f1f5f9;
-        }
-        .ou-fact-item:last-child { border-bottom: none; padding-bottom: 0; }
-        .ou-fact-item strong { color: #1e293b; font-weight: 600; }
-        .ou-empty { color: #94a3b8 !important; }
     """
     
     html_body = f"""
@@ -5845,27 +5582,25 @@ def send_gmail_report(
     </head>
     <body>
         <div class="email-wrapper">
-            <div class="header">
+            <div class="header" style="background-color:#234483;color:#ffffff;padding:30px 24px;text-align:center;">
                 <h1>{report_title}</h1>
-                <div class="header-subtitle">
-                    ※ 본 보고서의 내용은 IRONAGE AI가 생성한 분석으로, 개인적인 의견을 포함하지 않습니다.
-                </div>
+                <div style="font-size:14px;color:#dbe5f8;">기사 {len(sorted_data)}건 분석</div>
             </div>
 
             {brief_html}
 
+            {portal_html}
+
             {other_units_html}
 
-            <div class="doc-link-section">
-                {f'<a href="{doc_url}" class="doc-link-button" target="_blank">📄 Google Docs에서 전체 보고서 보기</a>' if doc_url else '<span style="color:#64748b;font-size:14px;">(Google Docs 생성 실패 — 아래 본문 참조)</span>'}
-            </div>
-            
             <div class="news-container">
                 {news_items_html}
             </div>
             
             {other_news_html}
-            
+
+            {mail_portal.doc_link_html(doc_url)}
+
             <div class="footer">
                 <div class="footer-content">
                     <strong>한국정보통신기술협회(TTA)</strong><br>
@@ -5873,7 +5608,7 @@ def send_gmail_report(
                 </div>
                 <div class="footer-divider"></div>
                 <div class="footer-copyright">
-                    본 리포트는 IRONAGE AI Analytics System을 통해 자동 생성되었습니다.<br>
+                    본 보고서의 내용은 IRONAGE AI가 생성한 분석으로, 개인적인 의견을 포함하지 않습니다.<br>
                     © 2024 TTA. All rights reserved.
                 </div>
             </div>
@@ -5912,12 +5647,17 @@ def send_gmail_report(
         _subject = f'[TTA] {report_title}'
     if _shadow:
         _subject = f'[섀도] {_subject}'
-    msg = MIMEMultipart("alternative")
+    msg = MIMEMultipart("related")
     msg["Subject"] = _subject
     msg["From"] = _from_header
     msg["To"] = ", ".join(actual_receivers)
     msg["Date"] = formatdate(localtime=True)
     msg.attach(MIMEText(html_body, 'html', 'utf-8'))
+    if mail_portal.LOGO_PATH.exists():
+        _logo = MIMEImage(mail_portal.LOGO_PATH.read_bytes(), 'png')
+        _logo.add_header('Content-ID', f'<{mail_portal.LOGO_CID}>')
+        _logo.add_header('Content-Disposition', 'inline', filename='ict-standards-times.png')
+        msg.attach(_logo)
 
     try:
         with smtplib.SMTP('smtp.gmail.com', 587) as server:
@@ -6973,7 +6713,7 @@ def _build_timeline_preview_html(articles: List[Dict]) -> str:
     return f'<div class="subsection">{title}{"".join(rows)}</div>'
 
 
-# 단별 헤더 그라디언트 — send_gmail_report의 _UNIT_HEADER_COLORS와 동일한 팔레트를
+# 단별 헤더 그라디언트 — send_gmail_report의 _UNIT_HEADER_COLORS와 같은 계열 팔레트를
 # 공유해 미리보기 메일도 실제 뉴스레터와 같은 단별 색으로 인식되도록 한다.
 _INSIGHT_UNIT_COLORS = {
     'standards_planning':   'linear-gradient(90deg,#1e3a5f,#2563eb)',

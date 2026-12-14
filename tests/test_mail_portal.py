@@ -1,0 +1,79 @@
+"""일일 동향 메일의 포털 칸(시안 E, 2026-12-14): 오늘의 이슈 제목과 포털 링크."""
+import email
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+
+import mail_portal
+import news_engine
+
+
+def _article(title, level="Medium"):
+    return {"title": title, "link": "https://news.example/1", "source": "출처", "published": "2026-12-14 05:00",
+            "impact_level": level, "analysis_result": "1. 주요 내용 요약\nㅇ 사실\n2. 시사점 및 전망\nㅇ 전망"}
+
+
+def test_issue_titles_keep_order_skip_blank_and_duplicates():
+    titles = ["가", "", "가", "나 &amp; 다", None, "라", "마", "바", "사"]
+    assert mail_portal.issue_titles([{"title": t} for t in titles]) == ["가", "나 & 다", "라", "마", "바"]
+
+
+def test_links(monkeypatch):
+    monkeypatch.setenv("TTA_PORTAL_URL", "https://portal.example")
+    assert mail_portal.portal_link() == "https://portal.example/"
+    assert mail_portal.portal_link("weekly") == "https://portal.example/?page=weekly"
+    query = parse_qs(urlparse(mail_portal.portal_link(question="6G & 주파수?")).query)
+    assert query == {"page": ["qa"], "q": ["6G & 주파수?"]}
+
+
+def test_titles_are_escaped():
+    out = mail_portal.portal_strip_html([{"title": "<script>x</script> 기사"}])
+    assert "<script>" not in out and "&lt;script&gt;" in out
+
+
+def test_strip_without_articles_has_no_issue_heading():
+    out = mail_portal.portal_strip_html([])
+    assert "오늘의 이슈" not in out and "포털 열기" in out
+
+
+def test_brief_row_splits_topic_and_falls_back():
+    assert ">4건<" in mail_portal.brief_rows_html(["주파수(4건) — FCC 투표"])
+    assert 'colspan="2"' in mail_portal.brief_rows_html(["형식이 다른 문장"])
+
+
+@pytest.fixture
+def sent(monkeypatch):
+    box = []
+
+    class FakeSMTP:
+        def __init__(self, *a, **k): pass
+        def __enter__(self): return self
+        def __exit__(self, *e): return False
+        def starttls(self): pass
+        def login(self, *a): pass
+
+        def sendmail(self, sender, receivers, message):
+            box.append(email.message_from_string(message))
+            return {}
+
+    monkeypatch.setattr(news_engine.smtplib, "SMTP", FakeSMTP)
+    monkeypatch.setattr(news_engine, "SENDER_EMAIL", "sender@example.com")
+    monkeypatch.setattr(news_engine, "GMAIL_PASSWORD", "x")
+    monkeypatch.setattr(news_engine, "_generate_daily_brief", lambda data: {"groups": ["6G(1건) — FCC 발표"]})
+    for name in ("DISABLE_EMAIL", "SHADOW_RECEIVERS", "TTA_PORTAL_URL"):
+        monkeypatch.delenv(name, raising=False)
+    return box
+
+
+def test_newsletter_puts_portal_before_docs_and_lists_issues_by_impact(sent):
+    articles = [_article("낮은 기사", "Low"), _article("중요한 기사", "Critical")]
+    assert news_engine.send_gmail_report("보고서", articles, "https://docs.example/d", [], receivers=["a@tta.or.kr"],
+                                         include_daily_brief=True) is True
+    parts = {p.get_content_type(): p for p in sent[0].walk()}
+    body = parts["text/html"].get_payload(decode=True).decode("utf-8")
+    issues = body[body.index("오늘의 이슈"):body.index("제목을 누르면")]
+    assert issues.index("중요한 기사") < issues.index("낮은 기사")
+    assert body.index("오늘의 핵심 브리프") < body.index("포털 열기") < body.index("https://docs.example/d")
+    assert "a%40tta.or.kr" not in body and "a@tta.or.kr" not in body  # 수신자 주소를 링크에 넣지 않는다
+    assert f"cid:{mail_portal.LOGO_CID}" in body
+    assert parts["image/png"]["Content-ID"] == f"<{mail_portal.LOGO_CID}>"
