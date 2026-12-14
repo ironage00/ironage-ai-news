@@ -1,6 +1,5 @@
 """일일 동향 메일의 포털 칸(시안 E, 2026-12-14): 오늘의 이슈 제목과 포털 링크."""
 import email
-from urllib.parse import parse_qs, urlparse
 
 import pytest
 
@@ -13,23 +12,31 @@ def _article(title, level="Medium"):
             "impact_level": level, "analysis_result": "1. 주요 내용 요약\nㅇ 사실\n2. 시사점 및 전망\nㅇ 전망"}
 
 
-def test_issue_titles_keep_order_skip_blank_and_duplicates():
+def test_issue_articles_keep_order_skip_blank_and_duplicates():
     titles = ["가", "", "가", "나 &amp; 다", None, "라", "마", "바", "사"]
-    assert mail_portal.issue_titles([{"title": t} for t in titles]) == ["가", "나 & 다", "라", "마", "바"]
+    assert [a["title"] for a in mail_portal.issue_articles([{"title": t} for t in titles])] == ["가", "나 &amp; 다", "라", "마", "바"]
 
 
 def test_links(monkeypatch):
     monkeypatch.setenv("TTA_PORTAL_URL", "https://portal.example")
     assert mail_portal.portal_link() == "https://portal.example/"
     assert mail_portal.portal_link("weekly") == "https://portal.example/?page=weekly"
-    query = parse_qs(urlparse(mail_portal.portal_link(question="6G & 주파수?")).query)
-    assert query == {"page": ["qa"], "q": ["6G & 주파수?"]}
+    assert mail_portal.portal_link(article_id=30427) == "https://portal.example/?article=30427"
+
+
+def test_issue_title_opens_portal_article(monkeypatch):
+    monkeypatch.setenv("TTA_PORTAL_URL", "https://portal.example")
+    assert mail_portal.issue_link({"article_id": 5, "link": "https://news.example/5"}) == "https://portal.example/?article=5"
+    assert mail_portal.issue_link({"article_id": None, "link": "https://news.example/5"}) == "https://news.example/5"
+    assert mail_portal.issue_link({"link": "javascript:alert(1)"}) == "https://portal.example/"
+    out = mail_portal.portal_strip_html([{"title": "기사", "article_id": 5}])
+    assert 'href="https://portal.example/?article=5"' in out and "page=qa&amp;q=" not in out
 
 
 def test_titles_drop_tags_and_escape_the_rest():
     out = mail_portal.portal_strip_html([{"title": "New <b>ITU</b> &lt;b&gt;6G&lt;/b&gt; R&D <3 \"기사\""}])
     assert "New ITU 6G R&amp;D &lt;3 &quot;기사&quot;" in out
-    assert "&lt;b&gt;" not in out and "%3Cb%3E" not in out
+    assert "&lt;b&gt;" not in out
 
 
 def test_one_line_title():

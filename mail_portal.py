@@ -10,7 +10,6 @@ import html
 import os
 import re
 from pathlib import Path
-from urllib.parse import quote
 
 LOGO_PATH = Path(__file__).resolve().parent / "assets" / "mail_portal_logo.png"
 LOGO_CID = "ict-standards-times-logo"
@@ -22,21 +21,16 @@ FONT = "font-family:'Malgun Gothic','Apple SD Gothic Neo','Noto Sans KR',sans-se
 _TABLE = 'role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"'
 
 
-def portal_link(page: str = "", question: str = "") -> str:
-    """포털 주소. question을 주면 질문형 분석실이 그 질문이 채워진 채 열린다(자동 실행은 안 됨)."""
+def portal_link(page: str = "", article_id: int | None = None) -> str:
+    """포털 주소. article_id를 주면 그 기사 화면이 열린다."""
     base = (os.environ.get("TTA_PORTAL_URL") or "https://tta-radar.streamlit.app").rstrip("/") + "/"
-    if question:
-        return f"{base}?page=qa&q={quote(question)}"
+    if article_id:
+        return f"{base}?article={int(article_id)}"
     return f"{base}?page={page}" if page else base
 
 
 def _clean(value) -> str:
     return " ".join(_TAG.sub("", html.unescape(str(value or ""))).split())
-
-
-def _short(value, limit: int) -> str:
-    text = _clean(value)
-    return text if len(text) <= limit else text[:limit].rstrip(" .…") + "…"
 
 
 def _one_line(title, width: int = 70) -> str:
@@ -52,20 +46,24 @@ def _one_line(title, width: int = 70) -> str:
     return text
 
 
-def question_link(title) -> str:
-    return html.escape(portal_link(question=f"{_short(title, 80)} 관련 동향과 표준화 시사점을 정리해줘"))
+def issue_link(article: dict) -> str:
+    """이슈 제목이 열 주소: 포털의 그 기사 화면. DB 번호를 모르면 원문 기사, 그것도 없으면 포털 첫 화면."""
+    if article.get("article_id"):
+        return portal_link(article_id=article["article_id"])
+    link = str(article.get("link") or "")
+    return link if link.startswith(("https://", "http://")) else portal_link()
 
 
-def issue_titles(articles: list, limit: int = ISSUE_LIMIT) -> list[str]:
-    """이미 순위대로 정렬된 기사에서 제목만 앞에서부터(빈 제목·같은 제목 제외)."""
-    titles: list[str] = []
+def issue_articles(articles: list, limit: int = ISSUE_LIMIT) -> list[dict]:
+    """이미 순위대로 정렬된 기사에서 앞에서부터(빈 제목·같은 제목 제외)."""
+    picked: dict[str, dict] = {}
     for article in articles:
         title = _clean(article.get("title"))
-        if title and title not in titles:
-            titles.append(title)
-        if len(titles) == limit:
+        if title and title not in picked:
+            picked[title] = article
+        if len(picked) == limit:
             break
-    return titles
+    return list(picked.values())
 
 
 def pick_issues(by_unit: dict, rank, same_event, limit: int = ISSUE_LIMIT) -> list[dict]:
@@ -103,9 +101,9 @@ def portal_strip_html(articles: list) -> str:
         for page, label in (("trends", "키워드 레이더"), ("weekly", "주간 브리핑"), ("qa", "질문형 분석실")))
     issues = "".join(
         f'<div style="{FONT}font-size:14px;line-height:1.35;padding:2px 0;">'
-        f'<a href="{question_link(title)}" target="_blank" style="color:#16181d;text-decoration:none;">'
-        f'{html.escape(_one_line(title))}</a></div>'
-        for title in issue_titles(articles))
+        f'<a href="{html.escape(issue_link(article))}" target="_blank" style="color:#16181d;text-decoration:none;">'
+        f'{html.escape(_one_line(article.get("title")))}</a></div>'
+        for article in issue_articles(articles))
     issue_row = (
         f'<table {_TABLE} style="margin-top:8px;"><tr>'
         f'<td width="86" style="vertical-align:top;{FONT}font-size:14px;line-height:1.35;font-weight:700;color:#a3271f;'

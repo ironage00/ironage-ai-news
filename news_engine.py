@@ -8442,7 +8442,8 @@ def run_all_units_daily_optimized(ai_model: str = None) -> dict:
             if item['_stored']:
                 # Phase C1: 여기서만 DB에 삽입/갱신 — 분석+중요도까지 통과한 기사만 저장.
                 # 단 배정 재검토(reclassify)는 _upsert 내부에서 own-write에만 수행한다.
-                _upsert_analyzed_article(
+                # 저장된 기사 번호 — 메일 '오늘의 이슈' 제목이 포털의 그 기사 화면으로 연결된다
+                item['article_id'] = _upsert_analyzed_article(
                     item,
                     unit_id=_link_unit.get(item['link']),
                     is_selected=item['link'] in _selected_links,
