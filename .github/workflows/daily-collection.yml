@@ -24,6 +24,17 @@ on:
         required: false
         default: ''
         type: string
+      shadow_unit:
+        description: '섀도 시험에서 보낼 단(shadow_receiver를 적었을 때만 적용)'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - 'all'
+          - 'standards_planning'
+          - 'standards_innovation'
+          - 'ai_convergence'
+          - 'radio_network'
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -76,6 +87,7 @@ jobs:
           DISABLE_EMAIL:          ${{ github.event.inputs.send_email == 'false' && '1' || '0' }}
           FORCE_RERUN:            ${{ github.event.inputs.force_rerun == 'true' && '1' || '0' }}
           SHADOW_RECEIVERS:       ${{ github.event.inputs.shadow_receiver }}
+          SHADOW_UNIT:            ${{ github.event.inputs.shadow_unit != 'all' && github.event.inputs.shadow_unit || '' }}
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           GOOGLE_TOKEN_JSON:      ${{ secrets.GOOGLE_TOKEN_JSON }}
 

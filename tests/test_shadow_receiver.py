@@ -106,3 +106,15 @@ def test_shadow_run_leaves_daily_run_record_alone(monkeypatch, tmp_path):
     monkeypatch.delenv("SHADOW_RECEIVERS")
     assert news_engine.run_daily_pipeline_guarded()["skipped"] is True
     assert calls["n"] == 3
+
+
+def test_shadow_unit_limits_only_shadow_runs(monkeypatch):
+    monkeypatch.setenv("SHADOW_UNIT", "radio_network")
+    monkeypatch.setenv("SHADOW_RECEIVERS", "me@tta.or.kr")
+    assert news_engine.shadow_unit_skipped("ai_convergence") is True
+    assert news_engine.shadow_unit_skipped("radio_network") is False
+    monkeypatch.delenv("SHADOW_RECEIVERS")  # 실제 발송이면 어떤 단도 빠지지 않는다
+    assert news_engine.shadow_unit_skipped("ai_convergence") is False
+    monkeypatch.setenv("SHADOW_RECEIVERS", "me@tta.or.kr")
+    monkeypatch.setenv("SHADOW_UNIT", "")
+    assert news_engine.shadow_unit_skipped("ai_convergence") is False

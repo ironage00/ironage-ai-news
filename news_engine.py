@@ -51,9 +51,12 @@ except ImportError:
 # 이메일
 import smtplib
 from email.mime.multipart import MIMEMultipart
+from email.mime.image import MIMEImage
 from email.mime.text import MIMEText
 from email.utils import formatdate
 from email.header import Header
+
+import mail_portal
 
 # 날짜 처리
 from dateutil import parser as date_parser
@@ -4972,105 +4975,6 @@ def get_weekly_subscribers() -> list:
         return list(RECEIVER_EMAIL)
 
 
-def _classify_sectors(analyzed_data: list) -> dict:
-    """기사 목록을 ICT 분야별로 분류."""
-    AI_KW  = {'ai', 'llm', '생성형', '머신러닝', '딥러닝', 'gpt', 'ai표준', 'ai법', 'ai act', '인공지능', 'chatgpt'}
-    NET_KW = {'5g', '6g', 'nr', '기지국', 'o-ran', '오픈랜', '위성', '네트워크', 'oran', '통신망', '이동통신', '광대역'}
-    SEC_KW = {'보안', '사이버', '취약점', '개인정보', 'isms', 'cc인증', '암호', '랜섬웨어', '해킹', '침해사고'}
-    STD_KW = {'itu', '3gpp', 'ieee', 'etsi', 'iso', '표준화', '표준안', '권고안', 'iec', '국제표준', '표준기구'}
-    sectors = {'AI·표준화': 0, '5G/6G': 0, '보안·규제': 0, '국제표준': 0, '기타ICT': 0}
-    for d in analyzed_data:
-        text = (d.get('title', '') + ' ' + (d.get('extracted_keywords', '') or '')).lower()
-        if any(k in text for k in AI_KW):
-            sectors['AI·표준화'] += 1
-        elif any(k in text for k in NET_KW):
-            sectors['5G/6G'] += 1
-        elif any(k in text for k in SEC_KW):
-            sectors['보안·규제'] += 1
-        elif any(k in text for k in STD_KW):
-            sectors['국제표준'] += 1
-        else:
-            sectors['기타ICT'] += 1
-    return dict(sorted({k: v for k, v in sectors.items() if v > 0}.items(), key=lambda x: -x[1]))
-
-
-def _extract_top_keywords(analyzed_data: list, top_n: int = 8) -> list:
-    """분석된 기사에서 빈도 상위 키워드 추출."""
-    from collections import Counter
-    kw_counter = Counter()
-    for d in analyzed_data:
-        kw_raw = d.get('extracted_keywords', '') or ''
-        # JSON 형식 {"keywords": [{"term": "...", ...}, ...]} 우선 파싱
-        try:
-            kw_data = json.loads(kw_raw)
-            terms = [kw.get('term', '') for kw in kw_data.get('keywords', [])]
-        except (json.JSONDecodeError, AttributeError, TypeError):
-            terms = re.split(r'[,/\n·•]', kw_raw)
-        for kw in terms:
-            kw = kw.strip().strip('#').strip()
-            if 2 <= len(kw) <= 15:
-                kw_counter[kw] += 1
-    return [kw for kw, _ in kw_counter.most_common(top_n)]
-
-
-def _generate_daily_brief(sorted_data: list) -> dict:
-    """당일 분석 기사 목록 기반 팩트 전용 브리프 생성 (GPT-4o).
-    시사점·전망·권고사항은 배제하고 WHO+WHAT 팩트만 포함한다."""
-    if not sorted_data:
-        return {}
-    sector_counts  = _classify_sectors(sorted_data)
-    impact_counts  = {lv: 0 for lv in ('Critical', 'High', 'Medium', 'Low')}
-    for d in sorted_data:
-        lv = _get_impact_info(d).get('impact_level', 'Medium')
-        impact_counts[lv] = impact_counts.get(lv, 0) + 1
-    top_keywords = _extract_top_keywords(sorted_data)
-
-    articles_text = ''
-    for i, d in enumerate(sorted_data[:20], 1):
-        articles_text += f"{i}. [{d.get('source', '')}] {d.get('title', '')}\n"
-
-    prompt = (
-        "다음 ICT 뉴스 기사 목록을 보고 오늘의 뉴스 브리프를 JSON으로 작성하세요.\n\n"
-        "[절대 규칙]\n"
-        "- 시사점·전망·권고사항·분석의견은 절대 포함 금지\n"
-        "- 기사에서 실제 발생한 팩트(WHO+WHAT)만 기술\n"
-        "- '~해야 한다', '~필요하다', '~중요하다' 같은 평가·의견 표현 금지\n"
-        "- 각 그룹 형식: '주제명(건수) — 기관명+행동1, 기관명+행동2' (팩트만, 한 줄)\n"
-        "- 기관명+행동+대상으로 간결하게. 조사·서술어 최소화.\n\n"
-        "[기사 목록]\n"
-        f"{articles_text}\n"
-        "[출력 형식 — JSON만 응답]\n"
-        '{"groups": ["주제A(N건) — 팩트1, 팩트2", "주제B(N건) — 팩트1, 팩트2", '
-        '"주제C(N건) — 팩트1, 팩트2", "주제D(N건) — 팩트1, 팩트2"]}'
-    )
-    try:
-        client = get_openai_client()
-        resp = client.chat.completions.create(
-            model=OPENAI_MODEL_DEFAULT,
-            messages=[{"role": "user", "content": prompt}],
-            temperature=0.2,
-            max_tokens=1000,
-            response_format={"type": "json_object"},
-        )
-        result = json.loads(resp.choices[0].message.content)
-        result['sector_counts'] = sector_counts
-        result['impact_counts'] = impact_counts
-        result['top_keywords']  = top_keywords
-        result['total']         = len(sorted_data)
-        result['generated_at']  = _now_kst().strftime('%Y-%m-%d %H:%M KST')
-        return result
-    except Exception as e:
-        log_warning(f"일일 브리프 생성 실패: {e}")
-        return {
-            'groups':        [d.get('title', '')[:70] for d in sorted_data[:4]],
-            'sector_counts': sector_counts,
-            'impact_counts': impact_counts,
-            'top_keywords':  top_keywords,
-            'total':         len(sorted_data),
-            'generated_at':  _now_kst().strftime('%Y-%m-%d %H:%M KST'),
-        }
-
-
 def _generate_unit_brief_compact(unit_display: str, analyzed_articles: list) -> dict:
     """타 단 요약 카드용 컴팩트 브리프 생성 (3개 주제 그룹, GPT-4o).
 
@@ -5121,15 +5025,14 @@ def send_gmail_report(
     unit_display: str = None,
     email_subject_prefix: str = None,
     email_subject_override: str = None,
-    include_daily_brief: bool = False,
     other_units_briefs: list = None,   # [{display, name, data}] 타 단 컴팩트 브리프
     narrative_text: str = None,        # β: '오늘의 핵심 흐름' 3문장 (active 모드에서만 전달됨)
+    portal_issues: list = None,        # 포털 칸 '오늘의 이슈' — 전체 단에서 뽑은 기사
 ):
     """분석 리포트를 개선된 디자인의 이메일로 전송.
     receivers: 수신자 목록 (None이면 전역 RECEIVER_EMAIL 사용)
     email_subject_override: 이 값이 있으면 제목 완전 대체
-    include_daily_brief: True이면 이메일 상단에 팩트 브리프 섹션 포함 (일일 뉴스레터 전용)
-    narrative_text: 값이 있으면 브리프 최상단에 내러티브 문단 삽입
+    narrative_text: 값이 있으면 메일 상단에 내러티브 문단 삽입
     """
 
     # 영향도 우선순위(Critical→High→Medium→Low)로 정렬
@@ -5138,58 +5041,14 @@ def send_gmail_report(
         key=lambda d: IMPACT_LEVEL_ORDER.get(_get_impact_info(d)['impact_level'], 2)
     )
 
-    # ─── 팩트 전용 일일 브리프 HTML 생성 (일일 뉴스레터 전용) ────────────
-    _brief = _generate_daily_brief(sorted_data) if include_daily_brief else {}
-    if _brief:
-        _groups_rows = ''
-        for _idx, _group in enumerate(_brief.get('groups', [])[:4], 1):
-            _groups_rows += (
-                f'<li class="brief-fact-item">'
-                f'<span class="brief-fact-num">{_idx}</span>'
-                f'{_group}'
-                f'</li>'
-            )
-        _sc = _brief.get('sector_counts', {})
-        _sc_total = max(sum(_sc.values()), 1)
-        _sector_rows = ''
-        for _sname, _cnt in _sc.items():
-            _pct = round(_cnt / _sc_total * 100)
-            _sector_rows += (
-                f'<div class="brief-sector-bar">'
-                f'<span class="brief-sector-label">{_sname}</span>'
-                f'<div class="brief-bar-track">'
-                f'<div class="brief-bar-fill" style="width:{_pct}%"></div>'
-                f'</div>'
-                f'<span class="brief-sector-count">{_cnt}</span>'
-                f'</div>'
-            )
-        _kw_tags = ''.join(
-            f'<span class="kw-tag">{kw}</span>'
-            for kw in _brief.get('top_keywords', [])
+    # β active 모드: 내러티브 문단을 메일 상단에 삽입
+    narrative_html = ''
+    if narrative_text:
+        narrative_html = (
+            '<div style="border-left:4px solid #2980b9;padding:10px 14px;'
+            'background:#f8fbfd;font-size:14px;line-height:1.6">'
+            + _esc(narrative_text).replace('\n', '<br>') + '</div>'
         )
-        # β active 모드: 내러티브 문단을 브리프 최상단에 삽입
-        _narr_block = ''
-        if narrative_text:
-            _narr_block = (
-                '<div style="border-left:4px solid #2980b9;padding:10px 14px;'
-                'background:#f8fbfd;margin:0 0 12px 0;font-size:14px;line-height:1.6">'
-                + _esc(narrative_text).replace('\n', '<br>') + '</div>'
-            )
-        brief_html = (
-            '<div class="daily-brief">'
-            '<div class="brief-badge">TODAY\'S INTELLIGENCE BRIEF</div>'
-            f'{_narr_block}'
-            f'<ul class="brief-fact-list">{_groups_rows}</ul>'
-            '<div class="brief-bottom-row">'
-            f'<div class="brief-panel"><div class="brief-panel-title">분야별 분포</div>{_sector_rows}</div>'
-            f'<div class="brief-panel"><div class="brief-panel-title">오늘의 주요 키워드</div>'
-            f'<div class="brief-keywords">{_kw_tags}</div></div>'
-            '</div>'
-            f'<div class="brief-footer">생성: {_brief.get("generated_at", "")} | 총 {_brief.get("total", 0)}건 분석</div>'
-            '</div>'
-        )
-    else:
-        brief_html = ''
 
     # ─── 타 단 동향 HTML 생성 ────────────────────────────────────────────
     _UNIT_HEADER_COLORS = {
@@ -5230,6 +5089,9 @@ def send_gmail_report(
         )
     else:
         other_units_html = ''
+
+    # 전체 단에서 뽑은 이슈가 없으면(단 하나만 돌린 실행 등) 이 메일의 기사로 채운다
+    portal_html = mail_portal.portal_strip_html(portal_issues or sorted_data)
 
     IMPACT_HTML_COLOR = {
         'Critical': '#dc2626',
@@ -5735,63 +5597,6 @@ def send_gmail_report(
             }
         }
 
-        /* ── Daily Brief Section ───────────────────────────── */
-        .daily-brief {
-            background: linear-gradient(135deg, #0f2027 0%, #203a43 50%, #2c5364 100%);
-            padding: 28px 32px;
-            border-bottom: 3px solid #f59e0b;
-        }
-        .brief-badge {
-            display: inline-block;
-            background: #f59e0b;
-            color: #0f2027;
-            font-size: 10px;
-            font-weight: 700;
-            letter-spacing: 1.5px;
-            padding: 3px 10px;
-            border-radius: 20px;
-            margin-bottom: 10px;
-            text-transform: uppercase;
-        }
-        .brief-fact-list { list-style: none; margin: 12px 0 16px; padding: 0; }
-        .brief-fact-item {
-            color: #e2e8f0; font-size: 13.5px; line-height: 1.7;
-            padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.08);
-        }
-        .brief-fact-item:last-child { border-bottom: none; }
-        .brief-fact-num {
-            display: inline-block; width: 20px; height: 20px;
-            background: rgba(245,158,11,0.2); border: 1px solid rgba(245,158,11,0.45);
-            border-radius: 50%; text-align: center; line-height: 20px;
-            font-size: 11px; font-weight: 700; color: #fcd34d;
-            margin-right: 8px; vertical-align: middle;
-        }
-        .brief-bottom-row {
-            display: table; width: 100%;
-            border-collapse: separate; border-spacing: 10px 0;
-            margin-top: 4px;
-        }
-        .brief-panel {
-            display: table-cell; width: 50%;
-            background: rgba(255,255,255,0.07);
-            border-radius: 8px; padding: 14px 16px; vertical-align: top;
-        }
-        .brief-panel-title {
-            color: #f59e0b; font-size: 11px; font-weight: 700;
-            letter-spacing: 1px; text-transform: uppercase; margin-bottom: 10px;
-        }
-        .brief-sector-bar { display: flex; align-items: center; margin-bottom: 7px; }
-        .brief-sector-label { color: #94a3b8; font-size: 11.5px; min-width: 78px; }
-        .brief-bar-track { flex: 1; background: rgba(255,255,255,0.1); border-radius: 3px; height: 6px; margin: 0 8px; }
-        .brief-bar-fill  { height: 6px; border-radius: 3px; background: linear-gradient(90deg, #f59e0b, #fbbf24); }
-        .brief-sector-count { color: #f59e0b; font-size: 11px; font-weight: 700; min-width: 18px; text-align: right; }
-        .brief-keywords { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
-        .kw-tag {
-            background: rgba(255,255,255,0.1); color: #e2e8f0;
-            font-size: 11px; padding: 3px 9px; border-radius: 12px;
-            border: 1px solid rgba(255,255,255,0.15);
-        }
-        .brief-footer { color: #64748b; font-size: 11px; text-align: right; margin-top: 10px; }
         /* ── 타 단 동향 섹션 ── */
         .other-units-wrap {
             background: #f8fafc;
@@ -5852,7 +5657,9 @@ def send_gmail_report(
                 </div>
             </div>
 
-            {brief_html}
+            {narrative_html}
+
+            {portal_html}
 
             {other_units_html}
 
@@ -5912,12 +5719,17 @@ def send_gmail_report(
         _subject = f'[TTA] {report_title}'
     if _shadow:
         _subject = f'[섀도] {_subject}'
-    msg = MIMEMultipart("alternative")
+    msg = MIMEMultipart("related")
     msg["Subject"] = _subject
     msg["From"] = _from_header
     msg["To"] = ", ".join(actual_receivers)
     msg["Date"] = formatdate(localtime=True)
     msg.attach(MIMEText(html_body, 'html', 'utf-8'))
+    if mail_portal.LOGO_PATH.exists():
+        _logo = MIMEImage(mail_portal.LOGO_PATH.read_bytes(), 'png')
+        _logo.add_header('Content-ID', f'<{mail_portal.LOGO_CID}>')
+        _logo.add_header('Content-Disposition', 'inline', filename='ict-standards-times.png')
+        msg.attach(_logo)
 
     try:
         with smtplib.SMTP('smtp.gmail.com', 587) as server:
@@ -8630,7 +8442,8 @@ def run_all_units_daily_optimized(ai_model: str = None) -> dict:
             if item['_stored']:
                 # Phase C1: 여기서만 DB에 삽입/갱신 — 분석+중요도까지 통과한 기사만 저장.
                 # 단 배정 재검토(reclassify)는 _upsert 내부에서 own-write에만 수행한다.
-                _upsert_analyzed_article(
+                # 저장된 기사 번호 — 메일 '오늘의 이슈' 제목이 포털의 그 기사 화면으로 연결된다
+                item['article_id'] = _upsert_analyzed_article(
                     item,
                     unit_id=_link_unit.get(item['link']),
                     is_selected=item['link'] in _selected_links,
@@ -8704,6 +8517,16 @@ def run_all_units_daily_optimized(ai_model: str = None) -> dict:
         if _a_before > _a_after:
             log_info(f"   {unit_cfgs[_uid3]['display']}: {_a_before}→{_a_after}개 (의미 중복 {_a_before - _a_after}건 클러스터링)")
 
+    # 메일 포털 칸의 '오늘의 이슈' — 포털 홈처럼 전체 단에서 뽑아 모든 단 메일에 같은 목록을 싣는다
+    _portal_issues = safe_execute(
+        lambda: mail_portal.pick_issues(
+            _all_unit_analyzed,
+            rank=lambda a: _newsletter_rank_key(a, None),
+            same_event=lambda x, y: is_similar_news(x, y, threshold_numeric=0.35, threshold_text=0.50)),
+        error_msg="오늘의 이슈 선정 실패",
+        default_return=[],
+    ) or []
+
     _unit_compact_briefs: dict = {}
     if not _skip_email:
         log_info("[Phase 3.5] 타 단 컴팩트 브리프 사전 생성 중...")
@@ -8760,6 +8583,8 @@ def run_all_units_daily_optimized(ai_model: str = None) -> dict:
 
         if _skip_email:
             log_info(f"   [{display}] 이메일 발송 건너뜀 (주말 — DB 저장 완료)")
+        elif shadow_unit_skipped(name):
+            log_info(f"   [{display}] 섀도 시험 대상 단이 아니어서 발송 건너뜀")
         else:
             _n = name; _d = display
             doc_url, report_title = safe_execute(
@@ -8792,7 +8617,7 @@ def run_all_units_daily_optimized(ai_model: str = None) -> dict:
                 lambda rt=_rt, a=_a, du=_du, on=_on, rcv=_rcv, sn=_sn, dp=_dp, esp=_esp, esub=_esub, ob=_ob, nt=_nt:
                     send_gmail_report(rt, a, du, on, receivers=rcv, sender_name=sn,
                         unit_display=dp, email_subject_prefix=esp, email_subject_override=esub,
-                        include_daily_brief=True, other_units_briefs=ob, narrative_text=nt),
+                        other_units_briefs=ob, narrative_text=nt, portal_issues=_portal_issues),
                 error_msg=f"[{display}] 이메일 실패",
                 default_return=False,
             )
@@ -8815,7 +8640,9 @@ def run_all_units_daily_optimized(ai_model: str = None) -> dict:
         ], severity='warning')
 
     # ── 운영 통계 기록 + 전일 대비 이상탐지 (표준기획단 37→1류 사고 조기 감지) ──
-    _persist_and_check_run_stats(unit_cfgs, _stats_pool_phase2, unit_pools, summary, _sel_info)
+    # 섀도 시험은 기록하지 않는다 — 다음 날 비교 기준이 바뀌고 관리자에게 거짓 이상 알림이 간다
+    if not shadow_mode():
+        _persist_and_check_run_stats(unit_cfgs, _stats_pool_phase2, unit_pools, summary, _sel_info)
 
     # ── β·γ 인사이트 섀도 미리보기 — 관리자에게만 발송 (뉴스레터 무영향) ────────
     safe_execute(
@@ -8913,6 +8740,13 @@ def shadow_receivers() -> list:
     if not parts or not all(_SHADOW_EMAIL_RE.match(p) for p in parts):
         return []
     return list(dict.fromkeys(parts))
+
+
+def shadow_unit_skipped(unit_name: str) -> bool:
+    """섀도 시험에서 이 단의 문서·메일을 건너뛸지. SHADOW_UNIT이 비어 있으면 모든 단을 보낸다.
+    실제 발송(섀도 아님)에는 영향이 없다 — 구독자가 빠지는 일이 없게."""
+    wanted = os.environ.get('SHADOW_UNIT', '').strip()
+    return shadow_mode() and bool(wanted) and wanted != unit_name
 
 
 def email_disabled() -> bool:
@@ -9180,7 +9014,6 @@ def run_all_units_daily(ai_model: str = None, target_unit_id: int = None) -> dic
                 unit_display=unit_display,
                 email_subject_prefix=email_subject_prefix,
                 email_subject_override=_email_subject,
-                include_daily_brief=True,
             ),
             error_msg=f"[{unit_display}] 이메일 발송 실패",
             default_return=None
@@ -9574,7 +9407,6 @@ def run_daily_collection(ai_model: str = None):
                 analyzed_results,
                 doc_url,
                 other_news,
-                include_daily_brief=True,
             ),
             error_msg="이메일 발송 실패",
             default_return=None
