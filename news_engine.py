@@ -8582,6 +8582,8 @@ def run_all_units_daily_optimized(ai_model: str = None) -> dict:
 
         if _skip_email:
             log_info(f"   [{display}] 이메일 발송 건너뜀 (주말 — DB 저장 완료)")
+        elif shadow_unit_skipped(name):
+            log_info(f"   [{display}] 섀도 시험 대상 단이 아니어서 발송 건너뜀")
         else:
             _n = name; _d = display
             doc_url, report_title = safe_execute(
@@ -8637,7 +8639,9 @@ def run_all_units_daily_optimized(ai_model: str = None) -> dict:
         ], severity='warning')
 
     # ── 운영 통계 기록 + 전일 대비 이상탐지 (표준기획단 37→1류 사고 조기 감지) ──
-    _persist_and_check_run_stats(unit_cfgs, _stats_pool_phase2, unit_pools, summary, _sel_info)
+    # 섀도 시험은 기록하지 않는다 — 다음 날 비교 기준이 바뀌고 관리자에게 거짓 이상 알림이 간다
+    if not shadow_mode():
+        _persist_and_check_run_stats(unit_cfgs, _stats_pool_phase2, unit_pools, summary, _sel_info)
 
     # ── β·γ 인사이트 섀도 미리보기 — 관리자에게만 발송 (뉴스레터 무영향) ────────
     safe_execute(
@@ -8735,6 +8739,13 @@ def shadow_receivers() -> list:
     if not parts or not all(_SHADOW_EMAIL_RE.match(p) for p in parts):
         return []
     return list(dict.fromkeys(parts))
+
+
+def shadow_unit_skipped(unit_name: str) -> bool:
+    """섀도 시험에서 이 단의 문서·메일을 건너뛸지. SHADOW_UNIT이 비어 있으면 모든 단을 보낸다.
+    실제 발송(섀도 아님)에는 영향이 없다 — 구독자가 빠지는 일이 없게."""
+    wanted = os.environ.get('SHADOW_UNIT', '').strip()
+    return shadow_mode() and bool(wanted) and wanted != unit_name
 
 
 def email_disabled() -> bool:
