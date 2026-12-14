@@ -48,7 +48,7 @@ def question_link(title) -> str:
 
 
 def issue_titles(articles: list, limit: int = ISSUE_LIMIT) -> list[str]:
-    """이미 영향도 순으로 정렬된 기사에서 제목만 앞에서부터(빈 제목·같은 제목 제외)."""
+    """이미 순위대로 정렬된 기사에서 제목만 앞에서부터(빈 제목·같은 제목 제외)."""
     titles: list[str] = []
     for article in articles:
         title = _clean(article.get("title"))
@@ -57,6 +57,29 @@ def issue_titles(articles: list, limit: int = ISSUE_LIMIT) -> list[str]:
         if len(titles) == limit:
             break
     return titles
+
+
+def pick_issues(by_unit: dict, rank, same_event, limit: int = ISSUE_LIMIT) -> list[dict]:
+    """전체 단의 오늘 기사에서 이슈를 뽑는다: 단마다 1위 1건 + 남는 자리는 순위 순.
+
+    포털 홈 '주요 이슈'와 같은 방식. 모든 단 메일에 같은 목록이 실린다.
+    by_unit: {단: 기사 목록}, rank(기사) → 큰 값이 먼저, same_event(제목, 제목) → 같은 소식이면 True."""
+    picked: list[dict] = []
+
+    def take(articles: list, count: int) -> None:
+        for article in sorted(articles, key=rank, reverse=True):
+            if count <= 0 or len(picked) >= limit:
+                return
+            title = _clean(article.get("title"))
+            if not title or any(title == _clean(p["title"]) or same_event(title, _clean(p["title"])) for p in picked):
+                continue
+            picked.append(article)
+            count -= 1
+
+    for articles in by_unit.values():
+        take(articles, 1)
+    take([article for articles in by_unit.values() for article in articles], limit)
+    return sorted(picked, key=rank, reverse=True)
 
 
 def brief_rows_html(groups: list) -> str:

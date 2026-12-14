@@ -5127,6 +5127,7 @@ def send_gmail_report(
     include_daily_brief: bool = False,
     other_units_briefs: list = None,   # [{display, name, data}] 타 단 컴팩트 브리프
     narrative_text: str = None,        # β: '오늘의 핵심 흐름' 3문장 (active 모드에서만 전달됨)
+    portal_issues: list = None,
 ):
     """분석 리포트를 개선된 디자인의 이메일로 전송.
     receivers: 수신자 목록 (None이면 전역 RECEIVER_EMAIL 사용)
@@ -5166,7 +5167,8 @@ def send_gmail_report(
     other_units_html = (
         mail_portal.other_units_html(other_units_briefs, _UNIT_HEADER_COLORS) if other_units_briefs else ''
     )
-    portal_html = mail_portal.portal_strip_html(sorted_data)
+    # 전체 단에서 뽑은 이슈가 없으면(단 하나만 돌린 실행 등) 이 메일의 기사로 채운다
+    portal_html = mail_portal.portal_strip_html(portal_issues or sorted_data)
 
     IMPACT_HTML_COLOR = {
         'Critical': '#dc2626',
@@ -8444,6 +8446,16 @@ def run_all_units_daily_optimized(ai_model: str = None) -> dict:
         if _a_before > _a_after:
             log_info(f"   {unit_cfgs[_uid3]['display']}: {_a_before}→{_a_after}개 (의미 중복 {_a_before - _a_after}건 클러스터링)")
 
+    # 메일 포털 칸의 '오늘의 이슈' — 포털 홈처럼 전체 단에서 뽑아 모든 단 메일에 같은 목록을 싣는다
+    _portal_issues = safe_execute(
+        lambda: mail_portal.pick_issues(
+            _all_unit_analyzed,
+            rank=lambda a: _newsletter_rank_key(a, None),
+            same_event=lambda x, y: is_similar_news(x, y, threshold_numeric=0.35, threshold_text=0.50)),
+        error_msg="오늘의 이슈 선정 실패",
+        default_return=[],
+    ) or []
+
     _unit_compact_briefs: dict = {}
     if not _skip_email:
         log_info("[Phase 3.5] 타 단 컴팩트 브리프 사전 생성 중...")
@@ -8532,7 +8544,8 @@ def run_all_units_daily_optimized(ai_model: str = None) -> dict:
                 lambda rt=_rt, a=_a, du=_du, on=_on, rcv=_rcv, sn=_sn, dp=_dp, esp=_esp, esub=_esub, ob=_ob, nt=_nt:
                     send_gmail_report(rt, a, du, on, receivers=rcv, sender_name=sn,
                         unit_display=dp, email_subject_prefix=esp, email_subject_override=esub,
-                        include_daily_brief=True, other_units_briefs=ob, narrative_text=nt),
+                        include_daily_brief=True, other_units_briefs=ob, narrative_text=nt,
+                        portal_issues=_portal_issues),
                 error_msg=f"[{display}] 이메일 실패",
                 default_return=False,
             )

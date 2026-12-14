@@ -36,6 +36,27 @@ def test_strip_without_articles_has_no_issue_heading():
     assert "오늘의 이슈" not in out and "포털 열기" in out
 
 
+def _rank(article):
+    return {"Critical": 2, "High": 1}.get(article["impact_level"], 0)
+
+
+def test_pick_issues_takes_top_of_every_unit_then_fills():
+    by_unit = {
+        1: [_article("가1", "Critical"), _article("가2", "Critical"), _article("가3", "Critical")],
+        2: [_article("가1", "Critical"), _article("나2", "High")],  # 다른 단과 같은 기사 → 그 단의 다음 기사
+        3: [],
+        4: [_article("다1", "High")],
+    }
+    picked = [a["title"] for a in mail_portal.pick_issues(by_unit, _rank, lambda a, b: False, limit=4)]
+    assert picked == ["가1", "가2", "나2", "다1"]
+
+
+def test_pick_issues_drops_same_event():
+    by_unit = {1: [_article("FCC 투표", "High")], 2: [_article("FCC, 투표", "High"), _article("다른 소식", "High")]}
+    same = lambda a, b: a.startswith("FCC") and b.startswith("FCC")
+    assert [a["title"] for a in mail_portal.pick_issues(by_unit, _rank, same)] == ["FCC 투표", "다른 소식"]
+
+
 def test_brief_row_splits_topic_and_falls_back():
     assert ">4건<" in mail_portal.brief_rows_html(["주파수(4건) — FCC 투표"])
     assert 'colspan="2"' in mail_portal.brief_rows_html(["형식이 다른 문장"])
@@ -77,3 +98,12 @@ def test_newsletter_puts_portal_before_docs_and_lists_issues_by_impact(sent):
     assert "a%40tta.or.kr" not in body and "a@tta.or.kr" not in body  # 수신자 주소를 링크에 넣지 않는다
     assert f"cid:{mail_portal.LOGO_CID}" in body
     assert parts["image/png"]["Content-ID"] == f"<{mail_portal.LOGO_CID}>"
+
+
+def test_newsletter_uses_issues_from_all_units(sent):
+    assert news_engine.send_gmail_report("보고서", [_article("전파단 기사")], None, [], receivers=["a@tta.or.kr"],
+                                         portal_issues=[_article("타 단 기사", "Critical")]) is True
+    html_part = next(p for p in sent[0].walk() if p.get_content_type() == "text/html")
+    body = html_part.get_payload(decode=True).decode("utf-8")
+    issues = body[body.index("오늘의 이슈"):body.index("제목을 누르면")]
+    assert "타 단 기사" in issues and "전파단 기사" not in issues
