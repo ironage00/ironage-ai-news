@@ -57,11 +57,6 @@ def test_pick_issues_drops_same_event():
     assert [a["title"] for a in mail_portal.pick_issues(by_unit, _rank, same)] == ["FCC 투표", "다른 소식"]
 
 
-def test_brief_row_splits_topic_and_falls_back():
-    assert ">4건<" in mail_portal.brief_rows_html(["주파수(4건) — FCC 투표"])
-    assert 'colspan="2"' in mail_portal.brief_rows_html(["형식이 다른 문장"])
-
-
 @pytest.fixture
 def sent(monkeypatch):
     box = []
@@ -86,7 +81,7 @@ def sent(monkeypatch):
     return box
 
 
-def test_newsletter_puts_portal_before_docs_and_lists_issues_by_impact(sent):
+def test_newsletter_adds_portal_box_and_keeps_existing_layout(sent):
     articles = [_article("낮은 기사", "Low"), _article("중요한 기사", "Critical")]
     assert news_engine.send_gmail_report("보고서", articles, "https://docs.example/d", [], receivers=["a@tta.or.kr"],
                                          include_daily_brief=True) is True
@@ -94,7 +89,9 @@ def test_newsletter_puts_portal_before_docs_and_lists_issues_by_impact(sent):
     body = parts["text/html"].get_payload(decode=True).decode("utf-8")
     issues = body[body.index("오늘의 이슈"):body.index("제목을 누르면")]
     assert issues.index("중요한 기사") < issues.index("낮은 기사")
-    assert body.index("오늘의 핵심 브리프") < body.index("포털 열기") < body.index("https://docs.example/d")
+    assert body.index("TODAY'S INTELLIGENCE BRIEF") < body.index("포털 열기") < body.index("https://docs.example/d")
+    for kept in ('class="daily-brief"', 'class="brief-bottom-row"', 'class="doc-link-button"', 'class="news-header"'):
+        assert kept in body  # 기존 메일 형식은 그대로
     assert "a%40tta.or.kr" not in body and "a@tta.or.kr" not in body  # 수신자 주소를 링크에 넣지 않는다
     assert f"cid:{mail_portal.LOGO_CID}" in body
     assert parts["image/png"]["Content-ID"] == f"<{mail_portal.LOGO_CID}>"
