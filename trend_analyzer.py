@@ -30,6 +30,7 @@ from news_engine import (
     get_openai_client,
     get_claude_client,
     OPENAI_MODEL_DEFAULT,
+    openai_chat_params,
     CLAUDE_MODEL_DEFAULT,
     get_all_units,
 )
@@ -266,14 +267,13 @@ def _run_dual_ai_analysis(
                 {"role": "system", "content": initial_system},
                 {"role": "user", "content": initial_prompt},
             ],
-            temperature=0.3,
-            max_tokens=max_tokens_initial,
+            **openai_chat_params(OPENAI_MODEL_DEFAULT, max_tokens=max_tokens_initial, temperature=0.3),
         )
         text = resp.choices[0].message.content.strip()
         if text.startswith('```'):
             text = re.sub(r'^```[a-z]*\n?', '', text).rstrip('`').strip()
         result = json.loads(text)
-        result['_analysis_chain'] = 'GPT-4o'
+        result['_analysis_chain'] = OPENAI_MODEL_DEFAULT.replace('gpt', 'GPT')
         log_info("  ✅ GPT-4o 분석 완료")
         return result
     except Exception as e:

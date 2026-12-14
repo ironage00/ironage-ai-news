@@ -115,6 +115,28 @@ PERPLEXITY_MODEL_DEFAULT = "sonar-pro"
 # CONFIG.selection_openai_model로 재정의 가능(문제 시 즉시 롤백용).
 OPENAI_SELECTION_MODEL_DEFAULT = "gpt-4o"
 
+
+def openai_chat_params(model: str, *, max_tokens: int = None, temperature: float = None) -> dict:
+    """OpenAI Chat Completions의 모델 세대별 인자 차이를 흡수한다.
+
+    gpt-4 계열은 기존 인자(max_tokens·temperature)를 그대로 쓴다.
+    이후 세대(gpt-5/6)는 추론 모델이라
+    - max_tokens 대신 max_completion_tokens를 쓰고,
+    - 추론을 끈다(reasoning_effort='none'). 켜 두면 추론 토큰이 상한을 먼저 써서 답이 빌 수 있다.
+    - temperature는 지원 여부가 문서에 없어 보내지 않는다(기본값으로 동작).
+    """
+    params = {}
+    if model.startswith('gpt-4'):
+        if max_tokens is not None:
+            params['max_tokens'] = max_tokens
+        if temperature is not None:
+            params['temperature'] = temperature
+        return params
+    params['reasoning_effort'] = 'none'
+    if max_tokens is not None:
+        params['max_completion_tokens'] = max_tokens
+    return params
+
 # 단별 일일 뉴스레터 목표 기사 수 (Step Summary·scripts/eval_selection.py에서 공용)
 NEWSLETTER_TARGET = 20
 
@@ -1862,7 +1884,7 @@ def check_model_health(model_name: str) -> tuple:
                 # FIX: 하드코딩된 모델명을 상수로 교체
                 model=OPENAI_MODEL_DEFAULT,
                 messages=[{"role": "user", "content": "hi"}],
-                max_tokens=3,
+                **openai_chat_params(OPENAI_MODEL_DEFAULT, max_tokens=16),
             )
             return True, "정상"
 
@@ -2784,14 +2806,15 @@ def _phase5_retry_call(model_name: str, retry_prompt: str) -> str:
     try:
         client = get_ai_client(model_name)
         if model_name in ('openai', 'perplexity'):
+            _params = (openai_chat_params(OPENAI_MODEL_DEFAULT, max_tokens=3500, temperature=0.3)
+                       if model_name == 'openai' else {'max_tokens': 3500, 'temperature': 0.3})
             resp = client.chat.completions.create(
                 model=OPENAI_MODEL_DEFAULT if model_name == 'openai' else PERPLEXITY_MODEL_DEFAULT,
                 messages=[
                     {"role": "system", "content": "당신은 ICT 표준 정책 분석 최고 전문가입니다."},
                     {"role": "user", "content": retry_prompt}
                 ],
-                temperature=0.3,
-                max_tokens=3500,
+                **_params,
             )
             return resp.choices[0].message.content or ''
         elif model_name == 'claude':
@@ -3098,7 +3121,7 @@ def filter_news_by_ai(
                     {"role": "system", "content": f"당신은 ICT 표준 정책 전문가의 유능한 보좌관입니다. 주어진 뉴스 목록에서 **중복을 철저히 제거**하고, 정책적 중요도가 가장 높은 {target_count}개를 골라 번호만 응답합니다."},
                     {"role": "user", "content": prompt}
                 ],
-                temperature=0.0,
+                **openai_chat_params(OPENAI_MODEL_DEFAULT, temperature=0.0),
             )
             selected_indices_str = response.choices[0].message.content
 
@@ -3150,7 +3173,7 @@ def filter_news_by_ai(
                     {"role": "system", "content": f"당신은 ICT 표준 정책 전문가의 유능한 보좌관입니다. 주어진 뉴스 목록에서 **중복을 철저히 제거**하고, 정책적 중요도가 가장 높은 {target_count}개를 골라 번호만 응답합니다."},
                     {"role": "user", "content": prompt}
                 ],
-                temperature=0.0,
+                **openai_chat_params(OPENAI_MODEL_DEFAULT, temperature=0.0),
             )
             selected_indices_str = response.choices[0].message.content
         
@@ -3556,8 +3579,7 @@ def analyze_news_with_ai(news_item, max_retries=3, ai_model: str = None):
                             {"role": "system", "content": "당신은 ICT 표준 정책 분석 최고 전문가입니다. 제공된 기사 본문만을 근거로 분석하며, 중요한 부분은 문맥을 고려하여 의미 단위로 **별표**로 강조합니다. 단편적인 키워드가 아닌 의미 있는 구문 단위로 강조하세요."},
                             {"role": "user", "content": prompt}
                         ],
-                        temperature=0.3,
-                        max_tokens=4096,
+                        **openai_chat_params(OPENAI_MODEL_DEFAULT, max_tokens=4096, temperature=0.3),
                     )
                     analysis = response.choices[0].message.content
                     usage = response.usage
@@ -5003,8 +5025,7 @@ def _generate_unit_brief_compact(unit_display: str, analyzed_articles: list) -> 
         resp = client.chat.completions.create(
             model=OPENAI_MODEL_DEFAULT,
             messages=[{"role": "user", "content": prompt}],
-            temperature=0.2,
-            max_tokens=400,
+            **openai_chat_params(OPENAI_MODEL_DEFAULT, max_tokens=400, temperature=0.2),
             response_format={"type": "json_object"},
         )
         result = json.loads(resp.choices[0].message.content)
@@ -6647,8 +6668,7 @@ def generate_daily_narrative(unit_display: str, articles: List[Dict]) -> Optiona
                 {"role": "system", "content": system_msg},
                 {"role": "user", "content": prompt},
             ],
-            temperature=0.2,
-            max_tokens=500,
+            **openai_chat_params(model, max_tokens=500, temperature=0.2),
             timeout=60,
         )
         text = (response.choices[0].message.content or '').strip()
@@ -7737,7 +7757,7 @@ score 2(산업계 핵심 동향)에 해당하는 기사는 뉴스 목록에 사�
                 {"role": "system", "content": system_msg},
                 {"role": "user", "content": prompt},
             ],
-            temperature=0.0,
+            **openai_chat_params(_selection_openai_model, temperature=0.0),
             response_format={"type": "json_object"},
             timeout=120,
         )
@@ -7769,13 +7789,15 @@ score 2(산업계 핵심 동향)에 해당하는 기사는 뉴스 목록에 사�
             log_warning(f"[Phase 2.6] 알 수 없는 ai_model '{ai_model}' — OpenAI로 대체 (설정 오타 확인 필요)")
         client = get_ai_client('perplexity' if ai_model == 'perplexity' else 'openai')
         # 위와 동일한 이유로 SDK 자동 재시도 비활성화 (빠른 실패 → graceful fallback)
+        _params = ({'temperature': 0.0} if ai_model == 'perplexity'
+                   else openai_chat_params(_selection_openai_model, temperature=0.0))
         response = client.with_options(max_retries=0).chat.completions.create(
             model=PERPLEXITY_MODEL_DEFAULT if ai_model == 'perplexity' else _selection_openai_model,
             messages=[
                 {"role": "system", "content": system_msg},
                 {"role": "user", "content": prompt},
             ],
-            temperature=0.0,
+            **_params,
             timeout=120,
         )
         raw = response.choices[0].message.content
