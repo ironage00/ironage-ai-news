@@ -92,7 +92,7 @@ def pick_issues(by_unit: dict, rank, same_event, limit: int = ISSUE_LIMIT) -> li
 
 
 def portal_strip_html(articles: list) -> str:
-    """브리프 바로 아래 포털 칸(낮은 높이): 윗줄 로고·메뉴·포털 열기, 아래 오늘의 이슈 제목."""
+    """메일 제목 바로 아래 포털 칸(낮은 높이): 윗줄 로고·메뉴·포털 열기, 아래 오늘의 이슈 제목."""
     home = html.escape(portal_link())
     logo = (f'<img src="cid:{LOGO_CID}" width="190" alt="{PORTAL_NAME}" style="display:block;border:0;width:190px;max-width:100%;'
             'height:auto;font-size:18px;font-weight:700;color:#16181d;">'

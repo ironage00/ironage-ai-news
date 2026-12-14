@@ -83,7 +83,6 @@ def sent(monkeypatch):
     monkeypatch.setattr(news_engine.smtplib, "SMTP", FakeSMTP)
     monkeypatch.setattr(news_engine, "SENDER_EMAIL", "sender@example.com")
     monkeypatch.setattr(news_engine, "GMAIL_PASSWORD", "x")
-    monkeypatch.setattr(news_engine, "_generate_daily_brief", lambda data: {"groups": ["6G(1건) — FCC 발표"]})
     for name in ("DISABLE_EMAIL", "SHADOW_RECEIVERS", "TTA_PORTAL_URL"):
         monkeypatch.delenv(name, raising=False)
     return box
@@ -91,15 +90,15 @@ def sent(monkeypatch):
 
 def test_newsletter_adds_portal_box_and_keeps_existing_layout(sent):
     articles = [_article("낮은 기사", "Low"), _article("중요한 기사", "Critical")]
-    assert news_engine.send_gmail_report("보고서", articles, "https://docs.example/d", [], receivers=["a@tta.or.kr"],
-                                         include_daily_brief=True) is True
+    assert news_engine.send_gmail_report("보고서", articles, "https://docs.example/d", [], receivers=["a@tta.or.kr"]) is True
     parts = {p.get_content_type(): p for p in sent[0].walk()}
     body = parts["text/html"].get_payload(decode=True).decode("utf-8")
     issues = body[body.index("오늘의 이슈</td>"):body.index('class="doc-link-section"')]
     assert issues.index("중요한 기사") < issues.index("낮은 기사")
-    assert body.index("TODAY'S INTELLIGENCE BRIEF") < body.index("포털 열기") < body.index("https://docs.example/d")
-    for kept in ('class="daily-brief"', 'class="brief-bottom-row"', 'class="doc-link-button"', 'class="news-header"'):
+    assert body.index("<h1>") < body.index("포털 열기") < body.index("https://docs.example/d")
+    for kept in ('class="doc-link-button"', 'class="news-header"'):
         assert kept in body  # 기존 메일 형식은 그대로
+    assert "INTELLIGENCE BRIEF" not in body and "분야별 분포" not in body  # 핵심 브리프 칸은 뺐다(2026-12-14)
     assert "a%40tta.or.kr" not in body and "a@tta.or.kr" not in body  # 수신자 주소를 링크에 넣지 않는다
     assert f"cid:{mail_portal.LOGO_CID}" in body
     assert parts["image/png"]["Content-ID"] == f"<{mail_portal.LOGO_CID}>"
