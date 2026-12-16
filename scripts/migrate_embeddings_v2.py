@@ -58,8 +58,9 @@ def backfill(engine, embed, model, name, select, insert, after):
         if len(vectors) != len(rows):
             raise RuntimeError(f'{name} 임베딩 수 불일치 {len(vectors)} != {len(rows)}')
         with engine.begin() as conn:
-            conn.execute(text(insert), [{'key': r[0], 'embedding': str(v), 'model': model, 'hash': r[2] if len(r) > 2 else None}
-                                        for r, v in zip(rows, vectors)])
+            # 한 문장으로 넣는다: 한 건씩 보내면 DB 왕복 시간만 1시간이 넘는다
+            conn.execute(text(insert), {'keys': [r[0] for r in rows], 'vectors': [str(v) for v in vectors], 'model': model,
+                                        'hashes': [r[2] if len(r) > 2 else None for r in rows]})
         done += len(rows)
 
 
@@ -83,10 +84,13 @@ def main():
 
     backfill(engine, _embed_texts, EMBEDDING_MODEL, '국내 기사', DOMESTIC,
              'INSERT INTO article_embeddings_v2 (article_id, embedding, model_name) '
-             'VALUES (:key, CAST(:embedding AS halfvec), :model) ON CONFLICT (article_id) DO NOTHING', 0)
+             'SELECT k, CAST(v AS halfvec), :model FROM unnest(CAST(:keys AS int[]), CAST(:vectors AS text[])) AS t(k, v) '
+             'ON CONFLICT (article_id) DO NOTHING', 0)
     backfill(engine, _embed_texts, EMBEDDING_MODEL, '해외 기사', OVERSEAS,
              'INSERT INTO overseas_policy_embeddings_v2 (link, embedding, content_hash, model_name) '
-             'VALUES (:key, CAST(:embedding AS halfvec), :hash, :model) ON CONFLICT (link) DO UPDATE SET '
+             'SELECT k, CAST(v AS halfvec), h, :model '
+             'FROM unnest(CAST(:keys AS text[]), CAST(:vectors AS text[]), CAST(:hashes AS text[])) AS t(k, v, h) '
+             'ON CONFLICT (link) DO UPDATE SET '
              'embedding = EXCLUDED.embedding, content_hash = EXCLUDED.content_hash, '
              'model_name = EXCLUDED.model_name, embedded_at = NOW()', '')
     with engine.begin() as conn:
