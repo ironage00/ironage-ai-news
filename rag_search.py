@@ -41,7 +41,9 @@ from news_engine import (
     DB_ENGINE,
     performance_monitor,
     get_openai_client,
+    get_openai_embedding_client,
     OPENAI_MODEL_DEFAULT,
+    openai_chat_params,
 )
 
 # PostgreSQL(Supabase) 여부 — pgvector INSERT/SEARCH 분기에 사용
@@ -72,7 +74,7 @@ def _cosine_similarity(vec_a: List[float], vec_b: List[float]) -> float:
 
 def _embed_texts(texts: List[str]) -> List[List[float]]:
     """OpenAI API로 텍스트 리스트 임베딩 (배치)"""
-    client = get_openai_client()
+    client = get_openai_embedding_client()
     response = client.embeddings.create(
         model=EMBEDDING_MODEL,
         input=texts,
@@ -564,8 +566,7 @@ def answer_with_rag(
                 {"role": "system", "content": "당신은 ICT 뉴스 분석 전문가입니다. 제공된 기사를 단 하나도 빠짐없이 모두 활용하여 포괄적이고 정확한 답변을 작성하세요."},
                 {"role": "user", "content": prompt},
             ],
-            temperature=0.2,
-            max_tokens=4000,
+            **openai_chat_params(OPENAI_MODEL_DEFAULT, max_tokens=4000, temperature=0.2),
         )
         answer = response.choices[0].message.content.strip()
         log_info("  ✅ RAG 답변 생성 완료")
