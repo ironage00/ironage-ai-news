@@ -1143,6 +1143,50 @@ _COLLECT_STAGE_STRONG_ICT_MARKERS = [
     '양자통신', '양자암호', '양자컴퓨팅', '자율주행', 'sdv', 'v2x',
 ]
 
+# 영문 표지어는 낱말 단위로만 맞춘다(2026-12-16) — 글자 조각으로 비교하면 'ran'이 France,
+# 'itu'가 constitution, 'leo'가 Leon에 걸려 영문 기사가 거의 다 강한 ICT로 통과했다.
+_STRONG_ICT_RE = re.compile('|'.join(
+    rf'(?<![a-z0-9]){re.escape(m)}s?(?![a-z0-9])' if m.isascii() else re.escape(m)
+    for m in _COLLECT_STAGE_STRONG_ICT_MARKERS), re.IGNORECASE)
+
+# 검색어 약어가 다른 뜻으로 쓰인 영문 기사(2026-12-16 점검: 무관 기사의 약 1/4).
+# AX=Axos 증시 코드, CRA=캐나다 국세청, ITU=이스탄불공대, UAM=아칸소대. 한글 제목에는 적용하지 않는다.
+# AX·CRA·UAM은 제목·요약에 맞는 문맥이 있어야 통과, ITU는 문맥 없이도 정상인 기사가 많아 다른 뜻만 막는다.
+_ACRONYM_CONTEXT = {
+    'ax': re.compile(r'\bai\b|artificial intelligence|transformation|manufactur|industr|\bintel\b|razor lake|korea|samsung|'
+                     r'\b(?:sk|kt|lg|cj) ?ax\b|\bsk\b|\bkt\b|\blg\b|public.sector|\bdata\b|digital|robot|semiconductor|agentic|autonomous|neural|mediatek|simatic|'
+                     r'\bax (?:project|capabilit|push|plan|market|platform|implementation|technolog|opportunit|strateg|and gx)'),
+    'cra': re.compile(r'cyber|resilience|\beu\b|european|vulnerabilit|firmware|sbom|compliance|connected (?:product|device)|open.source'),
+    'uam': re.compile(r'urban air|air mobility|evtol|air ?taxi|vertiport|aircraft|aviation|\b[56]g\b|\bkt\b|korea|hyundai'),
+}
+_ACRONYM_OTHER_MEANING = {
+    'ax': re.compile(r'\baxos\b|(?:nyse|nasdaq|asx) ?: ?ax\b|\$ax\b|\bax-\d{3,}'),
+    'itu': re.compile(r'haberler|\brector\b|türkiye|turkiye|istanbul|faculty member|hospital|paramedic|crash|triathlon|'
+                      r'football|flashscore|\bwomen in itu\b|without a medical faculty'),
+}
+
+# 다른 뜻으로 보이는 낱말이 있어도 이 문맥이면 국제전기통신연합 기사다(예: 튀르키예의 ITU 이사국 진출).
+_ITU_TELECOM_CONTEXT = re.compile(r'telecom|spectrum|council|plenipotentiary|standard|satellite|broadband|radiocommunication|'
+                                  r'\bitu-[rtd]\b|\bwrc\b|\b[56]g\b|\bai\b|digital|secretary-general')
+
+
+def _is_acronym_collision(title: str, blob: str) -> bool:
+    if re.search(r'[가-힣]', title):
+        return False
+    words = set(re.findall(r'(?<![a-z0-9])(?:ax|cra|itu|uam)(?![a-z0-9])', title.lower()))
+    return any(
+        (a in _ACRONYM_OTHER_MEANING and _ACRONYM_OTHER_MEANING[a].search(blob)
+         and not (a == 'itu' and _ITU_TELECOM_CONTEXT.search(blob)))
+        or (a in _ACRONYM_CONTEXT and not _ACRONYM_CONTEXT[a].search(blob))
+        for a in words)
+
+
+# '전파'가 퍼뜨린다는 뜻인 제목(감염병·문화·노하우 전파). 무선·ICT 문맥이 하나라도 있으면 통과시킨다.
+_SPREAD_TITLE = re.compile(
+    r'(?:공기로|조용한|사람 간|핵|슈퍼|노하우|가치|문화|정신|매력|실천|역량|기술|시술법|술기|치안.{0,3}|농업.{0,3}|서한문|대책|사항)\s*'
+    r'(?:현장\s*|해외\s*|긴급\s*)?전파|전파\s*(?:위험 차단|주의|앞장)')
+_RADIO_CONTEXT = re.compile(r'\bai\b|인공지능|무선|전자파|전파(?:법|진흥|관리|자원|사용료|천문|탐지|차단|장애|규칙)|안테나|로봇|디지털', re.IGNORECASE)
+
 _COLLECT_STAGE_AI_CONTEXT_MARKERS = [
     '인프라', '네트워크', '통신', '망', '데이터센터', '클라우드', '반도체',
     '보안', '표준', '표준화', '정부', '규제', '투자', '산업', '서비스',
@@ -1344,8 +1388,16 @@ def _collect_stage_filter_reason(item: Dict) -> Optional[str]:
         if pattern.search(blob):
             return reason
 
-    if any(marker in blob for marker in _COLLECT_STAGE_STRONG_ICT_MARKERS):
+    # 투자·주가 기사는 메일·포털 이슈에서 이미 빼고 있으므로 분석·저장도 하지 않는다(2026-12-16)
+    if is_stock_title(title):
+        return 'stock_title'
+    if _is_acronym_collision(title, blob):
+        return 'acronym_collision'
+
+    if _STRONG_ICT_RE.search(blob):
         return None
+    if _SPREAD_TITLE.search(title) and not _RADIO_CONTEXT.search(blob):
+        return 'spread_homonym'
 
     matched_non_ict = [
         reason for reason, pattern in _NON_ICT_COLLECT_PATTERNS.items()
@@ -7663,7 +7715,7 @@ def _has_ict_signal(item: Dict) -> bool:
         f"{item.get('title', '')} "
         f"{item.get('summary') or item.get('description') or ''}"
     ).lower()
-    return any(marker in blob for marker in _COLLECT_STAGE_STRONG_ICT_MARKERS)
+    return bool(_STRONG_ICT_RE.search(blob))
 
 
 def _is_floor_supplement_eligible(item: Dict) -> bool:
