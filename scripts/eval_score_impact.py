@@ -42,6 +42,33 @@ def _load(days):
                 for r in rows]
 
 
+def _load_decisions(days):
+    cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)
+    with ne.get_db_session() as s:
+        rows = (s.query(ne.DecisionSample)
+                  .filter(ne.DecisionSample.run_ts >= cutoff.replace(tzinfo=None),
+                          ne.DecisionSample.model == ne.DECISIONS_MODEL).all())
+        return [(r.stock, r.offtopic, r.value, r.was_selected, r.impact_level) for r in rows]
+
+
+def _report_decisions(rows, emit):
+    """Decisions로 걸렀다면 무엇이 빠졌을지. 고impact 탈락이 적으면서 많이 거를수록 좋다."""
+    emit()
+    emit(f"### (d) Perplexity Decisions 기록 비교 ({ne.DECISIONS_MODEL}, 선별에는 쓰지 않음)")
+    if not rows:
+        emit("표본 없음")
+        return
+    high = [r for r in rows if r[4] in _HIGH]
+    emit(f"- 표본 {len(rows)}개, 고impact {len(high)}개")
+    emit()
+    emit('| 거르는 기준 | 전체 탈락 | 고impact 탈락 | 선별 기사 탈락 |')
+    emit('|---|---|---|---|')
+    rules = [('투자 ≥ 0.8', lambda r: r[0] >= .8), ('무관 ≥ 0.8', lambda r: r[1] >= .8)]
+    rules += [(f'중요도 < {c}', lambda r, c=c: r[2] < c) for c in (1.0, 1.5, 2.0)]
+    for name, hit in rules:
+        emit(f'| {name} | {sum(map(hit, rows))} | {sum(map(hit, high))} | {sum(hit(r) for r in rows if r[3])} |')
+
+
 def _bucket(score, was_selected):
     return str(score) if was_selected and score is not None else '미선별'
 
@@ -53,6 +80,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     rows = _load(args.days)
+    decisions = _load_decisions(args.days)
     out = []
     def emit(line=''):
         out.append(line)
@@ -62,6 +90,7 @@ def main(argv=None):
     emit()
     if not rows:
         emit("표본 없음 — 계측 누적 후 재실행.")
+        _report_decisions(decisions, emit)
         _write(args.summary, out)
         return
     dates = sorted({r[4] for r in rows})
@@ -119,6 +148,7 @@ def main(argv=None):
     emit()
     emit("**컷 확정 가이드**: 회귀위험(고impact 탈락 비율)이 허용선(예:5%) 이하인 "
          "가장 높은 컷 선택. 표준기획 잔존 0이면 그 컷은 과함.")
+    _report_decisions(decisions, emit)
 
     _write(args.summary, out)
 
