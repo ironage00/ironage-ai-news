@@ -104,6 +104,8 @@ _DB_ENGINE_LOCK = threading.Lock()
 # FIX: 하드코딩된 모델명을 상수로 정의하여 중앙 관리
 OPENAI_MODEL_DEFAULT = "gpt-4o"
 CLAUDE_MODEL_DEFAULT = "claude-sonnet-4-6"
+# Claude 호출에는 temperature·top_p·top_k를 넘기지 않는다 — anthropic SDK 2.x
+# (API 버전 2026-10-21)에서 제거되어 넘기면 TypeError/400이 난다.
 GEMINI_MODEL_DEFAULT = "gemini-2.5-flash"
 PERPLEXITY_MODEL_DEFAULT = "sonar-pro"
 
@@ -3108,7 +3110,6 @@ def filter_news_by_ai(
                 # FIX: 하드코딩된 모델명을 상수로 교체
                 model=CLAUDE_MODEL_DEFAULT,
                 max_tokens=500,
-                temperature=0.0,
                 system=f"당신은 ICT 표준 정책 전문가의 유능한 보좌관입니다. 주어진 뉴스 목록에서 **중복을 철저히 제거**하고, 정책적 중요도가 가장 높은 {target_count}개를 골라 번호만 응답합니다.",
                 messages=[
                     {"role": "user", "content": prompt}
@@ -3363,6 +3364,15 @@ def normalize_extracted_entities(parsed: dict) -> dict:
     return parsed
 
 
+def _is_permanent_call_error(error: Exception) -> bool:
+    """같은 요청을 다시 보내도 결과가 같은 호출 오류인지 (재시도 생략 판단용)."""
+    if isinstance(error, TypeError):
+        # SDK 시그니처 불일치만 해당. 빈 응답을 읽다 난 TypeError는 일시적일 수 있다.
+        return 'keyword argument' in str(error) or 'required' in str(error)
+    # 잘못된 요청(400)·없는 모델(404) — openai·anthropic SDK 예외 공통 속성
+    return getattr(error, 'status_code', None) in (400, 404)
+
+
 @performance_monitor
 def analyze_news_with_ai(news_item, max_retries=3, ai_model: str = None):
     """
@@ -3570,7 +3580,6 @@ def analyze_news_with_ai(news_item, max_retries=3, ai_model: str = None):
                         # FIX: 하드코딩된 모델명을 상수로 교체
                         model=CLAUDE_MODEL_DEFAULT,
                         max_tokens=4096,
-                        temperature=0.3,
                         system="당신은 ICT 표준 정책 분석 최고 전문가입니다. 제공된 기사 본문만을 근거로 분석하며, 중요한 부분은 문맥을 고려하여 의미 단위로 **별표**로 강조합니다. 단편적인 키워드가 아닌 의미 있는 구문 단위로 강조하세요.",
                         messages=[{"role": "user", "content": prompt}]
                     )
@@ -3699,6 +3708,12 @@ def analyze_news_with_ai(news_item, max_retries=3, ai_model: str = None):
                                                    'invalid_api_key', 'api_key_invalid', 'permission']):
                     log_error(f"      ❌ {current_model.upper()} 인증 실패 → 다음 모델로")
                     failed_models.append((current_model, "인증 실패"))
+                    break
+
+                # 요청 자체의 오류 → 재시도 의미 없음, 즉시 다음 모델
+                elif _is_permanent_call_error(e):
+                    log_error(f"      ❌ {current_model.upper()} {type(e).__name__}: {error_msg[:150]} → 다음 모델로")
+                    failed_models.append((current_model, error_msg[:60]))
                     break
 
                 # Rate Limit → 재시도 후 소진 시 다음 모델
@@ -7748,7 +7763,6 @@ score 2(산업계 핵심 동향)에 해당하는 기사는 뉴스 목록에 사�
         response = client.messages.create(
             model=CLAUDE_MODEL_DEFAULT,
             max_tokens=8000,  # 60건 × 한국어 사유 문장 — 잘림 방지 여유
-            temperature=0.0,
             system=system_msg,
             messages=[{"role": "user", "content": prompt}],
         )
