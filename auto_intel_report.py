@@ -254,8 +254,15 @@ def node_build_report(state: Dict) -> Dict:
             from trend_analyzer import analyze_monthly_trends, generate_trend_report_doc, send_trend_report_email
             analysis = analyze_monthly_trends(articles)
 
-        if not analysis:
+        # 분석이 실패하면 이슈가 빈 결과가 온다. 문서를 만들지 않으면 메일도 나가지 않는다.
+        if not analysis or not analysis.get('key_issues'):
             state['errors'].append("build_report: 분석 결과 없음")
+            _ops_alert(
+                f"{'주간' if period == 'weekly' else '월간'} 리포트 미발송",
+                ["AI 트렌드 분석이 두 번 실패해 보고서를 만들지 않았고, 구독자에게도 보내지 않았습니다.",
+                 "실행 로그에서 원인을 확인한 뒤 다시 실행해 주세요."],
+                severity='critical',
+            )
             return state
 
         state['analysis_result'] = analysis
@@ -540,4 +547,6 @@ if __name__ == '__main__':
     args = parser.parse_args()
     
     log_info(f"👉 설정: 기간={args.period}, 이메일생략={args.skip_email}")
-    run_auto_intel_report(period=args.period, skip_email=args.skip_email)
+    _state = run_auto_intel_report(period=args.period, skip_email=args.skip_email)
+    if not _state.get('doc_url'):  # 보고서를 못 만들었으면 실행 기록도 실패로 남긴다
+        sys.exit(1)

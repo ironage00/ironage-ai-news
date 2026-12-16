@@ -257,28 +257,35 @@ def _run_dual_ai_analysis(
     max_tokens_initial: int = 2500,
     max_tokens_validation: int = 2500,
 ) -> Dict:
-    """GPT-4o 단일 분석 (Claude 검증 단계 제거)"""
-    log_info(f"  {OPENAI_MODEL_DEFAULT} 분석 중...")
-    try:
-        client = get_openai_client()
-        resp = client.chat.completions.create(
-            model=OPENAI_MODEL_DEFAULT,
-            messages=[
-                {"role": "system", "content": initial_system},
-                {"role": "user", "content": initial_prompt},
-            ],
-            **openai_chat_params(OPENAI_MODEL_DEFAULT, max_tokens=max_tokens_initial, temperature=0.3),
-        )
-        text = resp.choices[0].message.content.strip()
-        if text.startswith('```'):
-            text = re.sub(r'^```[a-z]*\n?', '', text).rstrip('`').strip()
-        result = json.loads(text)
-        result['_analysis_chain'] = OPENAI_MODEL_DEFAULT.split('/')[-1].replace('gpt', 'GPT')
-        log_info("  ✅ 트렌드 분석 완료")
-        return result
-    except Exception as e:
-        log_error(f"❌ 트렌드 분석 실패: {e}")
-        return {}
+    """단일 모델 분석 (Claude 검증 단계 제거).
+
+    응답이 잘리거나 형식이 깨지거나 핵심 이슈가 없으면 출력 한도를 두 배로 늘려 한 번 더 시도한다.
+    두 번 다 실패하면 {} — 발송을 막는 것은 호출하는 쪽 몫이다.
+    """
+    for max_tokens in (max_tokens_initial, max_tokens_initial * 2):
+        log_info(f"  {OPENAI_MODEL_DEFAULT} 분석 중...")
+        try:
+            client = get_openai_client()
+            resp = client.chat.completions.create(
+                model=OPENAI_MODEL_DEFAULT,
+                messages=[
+                    {"role": "system", "content": initial_system},
+                    {"role": "user", "content": initial_prompt},
+                ],
+                **openai_chat_params(OPENAI_MODEL_DEFAULT, max_tokens=max_tokens, temperature=0.3),
+            )
+            text = (resp.choices[0].message.content or '').strip()
+            if text.startswith('```'):
+                text = re.sub(r'^```[a-z]*\n?', '', text).rstrip('`').strip()
+            result = json.loads(text)
+            if not result.get('key_issues'):
+                raise ValueError('핵심 이슈가 없는 응답')
+            result['_analysis_chain'] = OPENAI_MODEL_DEFAULT.split('/')[-1].replace('gpt', 'GPT')
+            log_info("  ✅ 트렌드 분석 완료")
+            return result
+        except Exception as e:
+            log_error(f"❌ 트렌드 분석 실패: {e}")
+    return {}
 
 
 # ==============================================================================
