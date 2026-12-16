@@ -2042,7 +2042,7 @@ elif selected == "⚙️ 시스템 설정":
 
         if st.button("🔍 연결 상태 확인", use_container_width=True, key="check_model_status"):
             models = [
-                ("OpenAI (GPT-4o)",    "openai"),
+                ("기본 모델 (GPT-6-luna)", "openai"),
                 ("Claude (Sonnet 4)",  "claude"),
                 ("Gemini 2.5 Flash",   "gemini"),
                 ("Perplexity (Sonar)", "perplexity"),
