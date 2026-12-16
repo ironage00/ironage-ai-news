@@ -3,17 +3,21 @@ IRONAGE AI Analytics System v5.0
 RAG(Retrieval-Augmented Generation) 뉴스 검색 모듈
 
 기능:
-- 뉴스 기사를 OpenAI 임베딩으로 벡터화하여 ArticleEmbedding 테이블에 저장
+- 뉴스 기사를 Perplexity 임베딩으로 벡터화하여 ArticleEmbedding 테이블에 저장
 - 자연어 쿼리로 의미적으로 유사한 기사 검색 (코사인 유사도)
 - 검색 결과를 바탕으로 GPT-4o가 종합 답변 생성
 """
 
+import base64
 import json
 import math
+import os
 import re
+import time
 import html
 import datetime
 import pytz
+import requests
 from typing import List, Dict, Optional
 
 _KST_TZ = pytz.timezone('Asia/Seoul')
@@ -41,7 +45,8 @@ from news_engine import (
     DB_ENGINE,
     performance_monitor,
     get_openai_client,
-    get_openai_embedding_client,
+    CONFIG,
+    ConfigurationError,
     OPENAI_MODEL_DEFAULT,
     openai_chat_params,
 )
@@ -49,7 +54,11 @@ from news_engine import (
 # PostgreSQL(Supabase) 여부 — pgvector INSERT/SEARCH 분기에 사용
 _IS_PG = not DB_ENGINE.url.drivername.startswith('sqlite')
 
-EMBEDDING_MODEL = 'text-embedding-3-small'
+# 문서(저장)와 검색어는 input_type이 달라야 한다. 모델을 바꾸면 저장된 임베딩을 모두 다시 만들고
+# 유사도 기준값(SELECTION_EMBED_THRESHOLD_DEFAULT 등)도 다시 재야 한다.
+EMBEDDING_MODEL = 'pplx-embed-v2-context-0.6b'   # 1024차원
+EMBEDDING_URL = 'https://api.perplexity.ai/v1/embeddings'
+EMBED_REQUEST_SIZE = 100  # 요청 하나에 넣을 글 수(API 상한 512건·12만 토큰)
 EMBED_BATCH_SIZE = 200    # 한 번에 임베딩할 기사 수
 TOP_K_DEFAULT = 5         # 기본 검색 결과 수
 
@@ -72,14 +81,33 @@ def _cosine_similarity(vec_a: List[float], vec_b: List[float]) -> float:
 # --- 임베딩 생성 및 저장 ---
 # ==============================================================================
 
-def _embed_texts(texts: List[str]) -> List[List[float]]:
-    """OpenAI API로 텍스트 리스트 임베딩 (배치)"""
-    client = get_openai_embedding_client()
-    response = client.embeddings.create(
-        model=EMBEDDING_MODEL,
-        input=texts,
-    )
-    return [item.embedding for item in response.data]
+def _decode_embedding(encoded: str) -> List[float]:
+    """base64 int8 → 길이 1 벡터(군집 배치의 유클리드 거리 비교에 필요)"""
+    values = [b - 256 if b > 127 else b for b in base64.b64decode(encoded)]
+    norm = math.sqrt(sum(v * v for v in values)) or 1.0
+    return [round(v / norm, 6) for v in values]
+
+
+def _embed_texts(texts: List[str], input_type: str = 'document') -> List[List[float]]:
+    """Perplexity API로 텍스트 리스트 임베딩 (배치). 사용자가 친 검색어만 input_type='query'."""
+    api_key = (CONFIG.get('perplexity_api_key', '') or os.environ.get('PERPLEXITY_API_KEY', '')).strip()
+    if not api_key or api_key == 'YOUR_PERPLEXITY_API_KEY':
+        raise ConfigurationError("Perplexity API 키가 설정되지 않았습니다.")
+    vectors: List[List[float]] = []
+    for start in range(0, len(texts), EMBED_REQUEST_SIZE):
+        payload = {'model': EMBEDDING_MODEL, 'input_type': input_type,
+                   'input': [t if t.strip() else '.' for t in texts[start:start + EMBED_REQUEST_SIZE]]}
+        for wait in (2, 6, None):
+            response = requests.post(EMBEDDING_URL, json=payload, timeout=60,
+                                     headers={'Authorization': f'Bearer {api_key}'})
+            if wait is None or response.status_code not in (429, 500, 502, 503, 504):
+                break
+            time.sleep(wait)
+        if response.status_code >= 400:
+            raise RuntimeError(f"임베딩 요청 실패 HTTP {response.status_code}: {response.text[:200]}")
+        data = sorted(response.json()['data'], key=lambda item: item['index'])
+        vectors.extend(_decode_embedding(item['embedding']) for item in data)
+    return vectors
 
 
 @performance_monitor
@@ -184,11 +212,11 @@ def embed_unprocessed_articles(limit: int = EMBED_BATCH_SIZE) -> int:
             ]
             if rows:
                 if _IS_PG:
-                    # PostgreSQL + pgvector: vector(1536) 타입으로 직접 INSERT
+                    # PostgreSQL + pgvector: halfvec(1024) 타입으로 직접 INSERT
                     session.execute(_sa_text(
-                        'INSERT INTO article_embeddings '
+                        'INSERT INTO article_embeddings_v2 '
                         '(article_id, embedding, model_name, embedded_at) '
-                        'VALUES (:article_id, CAST(:embedding AS vector), :model_name, :embedded_at) '
+                        'VALUES (:article_id, CAST(:embedding AS halfvec), :model_name, :embedded_at) '
                         'ON CONFLICT (article_id) DO NOTHING'
                     ), rows)
                 else:
@@ -223,6 +251,7 @@ def search_similar_articles(
     days: Optional[int] = None,
     min_similarity: float = 0.25,
     unit_id: Optional[int] = None,
+    input_type: str = 'query',
 ) -> List[Dict]:
     """
     자연어 쿼리와 의미적으로 유사한 기사를 검색한다.
@@ -233,6 +262,7 @@ def search_similar_articles(
         days: None이면 전체, 숫자면 최근 N일 내 기사만
         min_similarity: 최소 유사도 임계값
         unit_id: None이면 전체 단, 숫자면 해당 단 기사만
+        input_type: 검색어면 'query', 기사 제목처럼 문서끼리 견줄 때는 'document'
 
     Returns:
         List[Dict]: 유사도 내림차순 기사 목록
@@ -241,7 +271,7 @@ def search_similar_articles(
 
     try:
         # 쿼리 임베딩
-        query_emb = _embed_texts([query])[0]
+        query_emb = _embed_texts([query], input_type)[0]
 
         if _IS_PG:
             # ── PostgreSQL + pgvector: <=> 코사인 거리 연산자 (HNSW 인덱스 활용) ──
@@ -265,11 +295,11 @@ def search_similar_articles(
             sql = _sa_text(f"""
                 SELECT na.id, na.title, na.link, na.source, na.published,
                        na.analysis_result,
-                       1 - (ae.embedding <=> CAST(:q AS vector)) AS similarity
-                FROM   article_embeddings ae
+                       1 - (ae.embedding <=> CAST(:q AS halfvec)) AS similarity
+                FROM   article_embeddings_v2 ae
                 JOIN   news_articles na ON ae.article_id = na.id
                 WHERE  {where_sql}
-                ORDER  BY ae.embedding <=> CAST(:q AS vector)
+                ORDER  BY ae.embedding <=> CAST(:q AS halfvec)
                 LIMIT  :fetch_k
             """)
 
