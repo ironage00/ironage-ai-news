@@ -57,6 +57,7 @@ from email.utils import formatdate
 from email.header import Header
 
 import mail_portal
+from stock_titles import is_stock_title
 
 # 날짜 처리
 from dateutil import parser as date_parser
@@ -85,7 +86,7 @@ import openai
 from functools import lru_cache
 
 # SQLAlchemy 2.0 호환
-from sqlalchemy import create_engine, Column, Integer, String, Text, Float, DateTime, Boolean
+from sqlalchemy import create_engine, Column, Integer, String, Text, Float, DateTime, Boolean, DDL, event
 from sqlalchemy.orm import sessionmaker, DeclarativeBase
 import pandas as pd
 from openpyxl.styles import Font, PatternFill, Alignment
@@ -362,6 +363,21 @@ class PipelineRunStat(Base):
 
     def __repr__(self):
         return f"<PipelineRunStat(date='{self.run_date}', unit={self.unit_id}, phase2={self.phase2_count})>"
+
+
+class DailyIssuePick(Base):
+    """메일 '오늘의 이슈'로 고른 기사(순서대로). 포털 홈이 같은 목록을 먼저 보여준다(2026-12-16)."""
+    __tablename__ = 'daily_issue_picks'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    run_date = Column(String(10), index=True)   # KST 기준 'YYYY-MM-DD'
+    rank = Column(Integer)                      # 1부터
+    article_id = Column(Integer)                # news_articles.id
+
+
+# Supabase 공개 API로 읽히지 않게 한다(파이프라인·포털은 소유자 계정이라 영향 없음)
+event.listen(DailyIssuePick.__table__, 'after_create',
+             DDL('ALTER TABLE daily_issue_picks ENABLE ROW LEVEL SECURITY').execute_if(dialect='postgresql'))
 
 
 class ScoreImpactSample(Base):
@@ -8192,6 +8208,21 @@ _STANDARD_BODIES = [
 ]
 
 
+def save_issue_picks(issues: list, run_date: str = None) -> int:
+    """메일 '오늘의 이슈'를 그날 목록으로 저장(다시 실행하면 교체). 저장 건수를 돌려준다.
+    고른 기사가 없으면 앞서 저장한 목록을 지우지 않는다."""
+    ids = list(dict.fromkeys(a['article_id'] for a in issues if a.get('article_id')))
+    if not ids:
+        return 0
+    run_date = run_date or _now_kst().strftime('%Y-%m-%d')
+    with get_db_session() as s:
+        s.query(DailyIssuePick).filter(DailyIssuePick.run_date == run_date).delete(synchronize_session=False)
+        s.add_all([DailyIssuePick(run_date=run_date, rank=i, article_id=n) for i, n in enumerate(ids, 1)])
+        s.commit()
+    log_info(f"   오늘의 이슈 {len(ids)}건 저장 (포털 홈과 같은 목록)")
+    return len(ids)
+
+
 def _newsletter_rank_key(article: dict, uid) -> tuple:
     """단 내부 뉴스레터 노출 순위 키 — (영향등급, 표준화 연계 신호, 룰 점수) 내림차순.
 
@@ -8515,6 +8546,10 @@ def run_all_units_daily_optimized(ai_model: str = None) -> dict:
         _pool = unit_pools.get(_uid, [])[:_TOP]
         _analyzed = [analysis_cache[it['link']] for it in _pool if it['link'] in analysis_cache]
         _kept = [a for a in _analyzed if _impact_at_least(a.get('impact_level'), _min_impact)]
+        _stock = [a for a in _kept if is_stock_title(a.get('title'))]
+        if _stock:
+            log_info(f"   {_udata['display']}: 주식·실적 기사 {len(_stock)}건 메일 제외")
+            _kept = [a for a in _kept if not is_stock_title(a.get('title'))]
         # 룰 점수(제목 키워드 카운트) 순서 그대로 컷하지 않고, impact_level·표준화
         # 연계 신호를 우선한 순위로 재정렬 후 상위 20건을 뽑는다(2026-08-05).
         _kept.sort(key=lambda a, _u=_uid: _newsletter_rank_key(a, _u), reverse=True)
@@ -8540,6 +8575,9 @@ def run_all_units_daily_optimized(ai_model: str = None) -> dict:
         error_msg="오늘의 이슈 선정 실패",
         default_return=[],
     ) or []
+    if not shadow_mode():  # 시험 실행이 포털 첫 화면을 바꾸지 않게 한다
+        safe_execute(lambda: save_issue_picks(_portal_issues),
+                     error_msg="오늘의 이슈 저장 실패", default_return=None)
 
     _unit_compact_briefs: dict = {}
     if not _skip_email:
@@ -8580,7 +8618,7 @@ def run_all_units_daily_optimized(ai_model: str = None) -> dict:
         if _weekday == 0:
             _acc = load_news_from_db(days=4, is_analyzed=True, unit_id=uid)
             _today_links = {r['link'] for r in analyzed}
-            _extra = [a for a in _acc if a['link'] not in _today_links]
+            _extra = [a for a in _acc if a['link'] not in _today_links and not is_stock_title(a.get('title'))]
             if _extra:
                 log_info(f"   [{display}] 주말 누적 기사 {len(_extra)}개 추가 포함")
                 analyzed = (_extra + analyzed)[:20]
