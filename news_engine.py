@@ -455,13 +455,14 @@ class StandardizationGap(Base):
 
 class ArticleEmbedding(Base):
     """RAG 검색용 기사 임베딩 저장 테이블"""
-    __tablename__ = 'article_embeddings'
+    # 2026-12-16 Perplexity 임베딩으로 전환하며 새로 만든 표(scripts/migrate_embeddings_v2.py).
+    # 옛 article_embeddings(OpenAI 1536차원)와 값이 호환되지 않는다.
+    __tablename__ = 'article_embeddings_v2'
 
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    article_id = Column(Integer, nullable=False, index=True, unique=True)
-    embedding = Column(Text, nullable=False)   # PostgreSQL: vector(1536) / SQLite: JSON text
+    article_id = Column(Integer, primary_key=True, autoincrement=False)
+    embedding = Column(Text, nullable=False)   # PostgreSQL: halfvec(1024) / SQLite: JSON text
     embedded_at = Column(DateTime, default=lambda: datetime.datetime.now(datetime.timezone.utc))
-    model_name = Column(String(100), default='text-embedding-3-small')
+    model_name = Column(String(100), default='pplx-embed-v2-context-0.6b')
 
     def __repr__(self):
         return f"<ArticleEmbedding(article_id={self.article_id})>"
@@ -1761,7 +1762,7 @@ def load_config():
         'daily_narrative_mode': 'shadow',
         'newsletter_clustering_mode': 'shadow',
         'newsletter_timeline_mode': 'shadow',
-        'timeline_min_similarity': 0.55,
+        'timeline_min_similarity': 0.45,
         'insight_timeline_top_n': 5,
         # 중요도 게이트 — 'High'면 Critical/High만 유지(Medium 이하는 쓰레기라 제외).
         # 분석은 전량 수행되나 Medium 이하는 DB 미저장(포털·RAG·주간리포트도 청결) +
@@ -1832,11 +1833,11 @@ def _get_orchestrator_client():
 
 
 def get_openai_client():
-    """OpenAI 모델의 대화 요청용 클라이언트. 임베딩은 get_openai_embedding_client를 쓴다."""
-    return _get_orchestrator_client() if OPENAI_VIA_PERPLEXITY else get_openai_embedding_client()
+    """OpenAI 모델의 대화 요청용 클라이언트. 임베딩은 rag_search._embed_texts가 맡는다."""
+    return _get_orchestrator_client() if OPENAI_VIA_PERPLEXITY else _get_openai_direct_client()
 
 
-def get_openai_embedding_client():
+def _get_openai_direct_client():
     """OpenAI에 직접 요청하는 클라이언트 (설정 변경 자동 반영)"""
     api_key = CONFIG.get('openai_api_key', '') or OPENAI_API_KEY
     if not api_key or api_key == "YOUR_OPENAI_API_KEY":
@@ -6773,7 +6774,7 @@ def _build_cluster_preview_html(articles: List[Dict]) -> str:
 
 
 def _get_story_timeline(article: Dict, days: int = 30,
-                        min_similarity: float = 0.55, top_k: int = 3) -> Optional[dict]:
+                        min_similarity: float = 0.45, top_k: int = 3) -> Optional[dict]:
     """RAG 의미검색으로 같은 사안의 과거 보도를 찾아 연속성 컨텍스트 반환.
 
     Returns:
@@ -6787,7 +6788,8 @@ def _get_story_timeline(article: Dict, days: int = 30,
     try:
         from rag_search import search_similar_articles
         results = search_similar_articles(
-            title, top_k=top_k + 3, days=days, min_similarity=min_similarity)
+            title, top_k=top_k + 3, days=days, min_similarity=min_similarity,
+            input_type='document')   # 제목은 검색어가 아니라 문서로 임베딩해야 기준값이 맞는다
     except Exception as e:
         log_warning(f"   ⚠️ [타임라인] RAG 검색 실패: {e}")
         return None
@@ -6824,7 +6826,7 @@ def _build_timeline_preview_html(articles: List[Dict]) -> str:
     if not articles:
         return ''
     top_n = int(CONFIG.get('insight_timeline_top_n', 5))
-    thr = float(CONFIG.get('timeline_min_similarity', 0.55))
+    thr = float(CONFIG.get('timeline_min_similarity', 0.45))
     rows = []
     for it in articles[:top_n]:
         ctx = _get_story_timeline(it, days=30, min_similarity=thr)
@@ -7578,12 +7580,13 @@ def _interleave_pools(unit_pools: dict, cap: int) -> List[Dict]:
     return merged
 
 
-# Phase D2: 임베딩(text-embedding-3-small) 코사인 유사도 기반 교차언어·패러프레이즈
+# Phase D2: 임베딩(rag_search.EMBEDDING_MODEL) 코사인 유사도 기반 교차언어·패러프레이즈
 # 중복 제거. 제목 단어 Jaccard(Phase 2.5)가 못 잡는 "Nvidia Launches..." vs
 # "NVIDIA rolls out..." 류 표현 차이, 한/영 교차 중복을 잡는다.
-# 임계값 0.70은 실측(실제 중복 쌍 vs 서로 다른 쌍)에서 오병합 0건이 되는 보수적 값.
+# 임계값 0.85는 최근 기사 3,000건의 제목 쌍 실측(2026-12-16)에서 고른 보수적 값 —
+# 유사도 척도는 임베딩 모델마다 다르므로 모델을 바꾸면 다시 재야 한다(OpenAI 때는 0.70).
 # 낮추면 서로 다른 중요 기사가 병합될 위험이 있어 CONFIG로만 조정.
-SELECTION_EMBED_THRESHOLD_DEFAULT = 0.70
+SELECTION_EMBED_THRESHOLD_DEFAULT = 0.85
 
 
 def _cluster_by_embedding(items: List[Dict], threshold: float,

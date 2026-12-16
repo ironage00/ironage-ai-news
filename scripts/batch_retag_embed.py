@@ -163,10 +163,10 @@ def run_embed(engine):
     with engine.connect() as conn:
         before = conn.execute(text(
             'SELECT COUNT(*) FROM news_articles WHERE is_analyzed=TRUE '
-            'AND id NOT IN (SELECT article_id FROM article_embeddings)'
+            'AND id NOT IN (SELECT article_id FROM article_embeddings_v2)'
         )).scalar()
         emb_before = conn.execute(
-            text('SELECT COUNT(*) FROM article_embeddings')
+            text('SELECT COUNT(*) FROM article_embeddings_v2')
         ).scalar()
         total_art  = conn.execute(
             text('SELECT COUNT(*) FROM news_articles')
@@ -199,7 +199,7 @@ def run_embed(engine):
         with engine.connect() as conn:
             remaining = conn.execute(text(
                 'SELECT COUNT(*) FROM news_articles WHERE is_analyzed=TRUE '
-                'AND id NOT IN (SELECT article_id FROM article_embeddings)'
+                'AND id NOT IN (SELECT article_id FROM article_embeddings_v2)'
             )).scalar()
         if remaining == 0:
             print('  모든 기사 임베딩 완료.')
@@ -220,7 +220,7 @@ def run_embed(engine):
     # 최종 결과
     with engine.connect() as conn:
         emb_after = conn.execute(
-            text('SELECT COUNT(*) FROM article_embeddings')
+            text('SELECT COUNT(*) FROM article_embeddings_v2')
         ).scalar()
 
     added = emb_after - emb_before
@@ -255,11 +255,11 @@ def run_embed_all(engine, batch_size: int = 100):
     with engine.connect() as conn:
         total = conn.execute(text(
             'SELECT COUNT(*) FROM news_articles na '
-            'LEFT JOIN article_embeddings ae ON na.id = ae.article_id '
+            'LEFT JOIN article_embeddings_v2 ae ON na.id = ae.article_id '
             'WHERE ae.article_id IS NULL'
         )).scalar()
         emb_before = conn.execute(
-            text('SELECT COUNT(*) FROM article_embeddings')
+            text('SELECT COUNT(*) FROM article_embeddings_v2')
         ).scalar()
         total_art = conn.execute(
             text('SELECT COUNT(*) FROM news_articles')
@@ -288,7 +288,7 @@ def run_embed_all(engine, batch_size: int = 100):
             rows = conn.execute(text(
                 'SELECT na.id, na.title, na.content, na.analysis_result, na.is_analyzed '
                 'FROM news_articles na '
-                'LEFT JOIN article_embeddings ae ON na.id = ae.article_id '
+                'LEFT JOIN article_embeddings_v2 ae ON na.id = ae.article_id '
                 'WHERE ae.article_id IS NULL AND na.id > :last_id '
                 'ORDER BY na.id LIMIT :batch'
             ), {'last_id': last_id, 'batch': batch_size}).fetchall()
@@ -338,9 +338,9 @@ def run_embed_all(engine, batch_size: int = 100):
         try:
             with engine.begin() as conn:
                 conn.execute(text(
-                    'INSERT INTO article_embeddings '
+                    'INSERT INTO article_embeddings_v2 '
                     '(article_id, embedding, model_name, embedded_at) '
-                    'VALUES (:article_id, CAST(:embedding AS vector), :model_name, :embedded_at) '
+                    'VALUES (:article_id, CAST(:embedding AS halfvec), :model_name, :embedded_at) '
                     'ON CONFLICT (article_id) DO NOTHING'
                 ), insert_rows)
             inserted += len(rows)
@@ -361,7 +361,7 @@ def run_embed_all(engine, batch_size: int = 100):
     # 최종 결과
     with engine.connect() as conn:
         emb_after = conn.execute(
-            text('SELECT COUNT(*) FROM article_embeddings')
+            text('SELECT COUNT(*) FROM article_embeddings_v2')
         ).scalar()
 
     added   = emb_after - emb_before
