@@ -24,6 +24,15 @@ import traceback
 import pytz as _pytz
 _KST = _pytz.timezone('Asia/Seoul')
 
+# 엔진이 알아듣는 이름 → 화면 표시. 다른 이름을 넘기면 선택이 무시되고 예비 모델로 실행된다.
+AI_MODEL_CHOICES = {
+    "openai": "기본 (매일 수집과 같은 설정)",
+    "gemini": "Gemini",
+    "claude": "Claude",
+    "perplexity": "GLM (Perplexity)",
+}
+
+
 def _kst_now():
     return datetime.now(tz=_KST)
 
@@ -1266,10 +1275,9 @@ if selected == "🏠 홈":
                     ):
                         _ucol1, _ucol2 = st.columns([2, 1])
                         with _ucol1:
-                            _unit_model_opts = ["gemini-2.5-flash", "gpt-4o",
-                                                "claude-sonnet-4-6", "sonar-pro"]
                             _unit_run_model = st.selectbox(
-                                "AI 모델", _unit_model_opts,
+                                "AI 모델", list(AI_MODEL_CHOICES),
+                                format_func=AI_MODEL_CHOICES.get,
                                 key=f"unit_model_{_unit['id']}"
                             )
                         with _ucol2:
@@ -1490,7 +1498,8 @@ elif selected == "🔍 AI 검색":
             batch_size = ba_col1.number_input("배치 크기 (건)", min_value=1, max_value=50, value=10, step=5)
             ba_model = ba_col2.selectbox(
                 "AI 모델",
-                ["openai", "gemini", "claude", "perplexity"],
+                list(AI_MODEL_CHOICES),
+                format_func=AI_MODEL_CHOICES.get,
                 index=0,
                 key="batch_analysis_model",
             )
