@@ -42,6 +42,7 @@ from news_engine import (
     performance_monitor,
     get_openai_client,
     OPENAI_MODEL_DEFAULT,
+    openai_chat_params,
 )
 
 # PostgreSQL(Supabase) 여부 — pgvector INSERT/SEARCH 분기에 사용
@@ -564,8 +565,7 @@ def answer_with_rag(
                 {"role": "system", "content": "당신은 ICT 뉴스 분석 전문가입니다. 제공된 기사를 단 하나도 빠짐없이 모두 활용하여 포괄적이고 정확한 답변을 작성하세요."},
                 {"role": "user", "content": prompt},
             ],
-            temperature=0.2,
-            max_tokens=4000,
+            **openai_chat_params(OPENAI_MODEL_DEFAULT, max_tokens=4000, temperature=0.2),
         )
         answer = response.choices[0].message.content.strip()
         log_info("  ✅ RAG 답변 생성 완료")

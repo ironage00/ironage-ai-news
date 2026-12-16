@@ -30,6 +30,7 @@ from news_engine import (
     load_news_from_db,
     get_openai_client,
     OPENAI_MODEL_DEFAULT,
+    openai_chat_params,
     log_info,
     log_warning,
     log_error,
@@ -216,8 +217,7 @@ TTA 표준화 관점에서의 시사점을 포함한 종합 분석을 작성하�
         resp = client.chat.completions.create(
             model=OPENAI_MODEL_DEFAULT,
             messages=[{"role": "user", "content": prompt}],
-            max_tokens=600,
-            temperature=0.3,
+            **openai_chat_params(OPENAI_MODEL_DEFAULT, max_tokens=600, temperature=0.3),
         )
         state['surge_narrative'] = resp.choices[0].message.content.strip()
         _log(state, "  ✅ 급등 내러티브 생성 완료")
