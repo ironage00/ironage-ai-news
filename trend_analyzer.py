@@ -258,7 +258,7 @@ def _run_dual_ai_analysis(
     max_tokens_validation: int = 2500,
 ) -> Dict:
     """GPT-4o 단일 분석 (Claude 검증 단계 제거)"""
-    log_info("  GPT-4o 분석 중...")
+    log_info(f"  {OPENAI_MODEL_DEFAULT} 분석 중...")
     try:
         client = get_openai_client()
         resp = client.chat.completions.create(
@@ -273,11 +273,11 @@ def _run_dual_ai_analysis(
         if text.startswith('```'):
             text = re.sub(r'^```[a-z]*\n?', '', text).rstrip('`').strip()
         result = json.loads(text)
-        result['_analysis_chain'] = OPENAI_MODEL_DEFAULT.replace('gpt', 'GPT')
-        log_info("  ✅ GPT-4o 분석 완료")
+        result['_analysis_chain'] = OPENAI_MODEL_DEFAULT.split('/')[-1].replace('gpt', 'GPT')
+        log_info("  ✅ 트렌드 분석 완료")
         return result
     except Exception as e:
-        log_error(f"❌ GPT-4o 분석 실패: {e}")
+        log_error(f"❌ 트렌드 분석 실패: {e}")
         return {}
 
 

@@ -103,20 +103,23 @@ _DB_ENGINE_LOCK = threading.Lock()
 # ==============================================================================
 
 # FIX: 하드코딩된 모델명을 상수로 정의하여 중앙 관리
-OPENAI_MODEL_DEFAULT = "gpt-4o"
+# OpenAI 모델은 Perplexity 크레딧으로 부른다(Orchestrator는 OpenAI SDK와 호환, 2026-12-16).
+# PERPLEXITY_API_KEY가 없거나 OPENAI_VIA_PERPLEXITY=0이면 OpenAI에 직접 요청한다.
+PERPLEXITY_ORCHESTRATOR_URL = "https://api.perplexity.ai/orchestrator/v1"
+OPENAI_VIA_PERPLEXITY = bool(os.environ.get('PERPLEXITY_API_KEY', '').strip()) \
+    and os.environ.get('OPENAI_VIA_PERPLEXITY', '1') != '0'
+OPENAI_MODEL_DEFAULT = "openai/gpt-6-luna" if OPENAI_VIA_PERPLEXITY else "gpt-6-luna"
 CLAUDE_MODEL_DEFAULT = "claude-sonnet-4-6"
 # Claude 호출에는 temperature·top_p·top_k를 넘기지 않는다 — anthropic SDK 2.x
 # (API 버전 2026-10-21)에서 제거되어 넘기면 TypeError/400이 난다.
 GEMINI_MODEL_DEFAULT = "gemini-2.5-flash"
-PERPLEXITY_MODEL_DEFAULT = "sonar-pro"
+PERPLEXITY_MODEL_DEFAULT = "perplexity/glm-5.3-flash"  # Orchestrator 모델(Sonar 대화 API는 2026-09-27 종료)
 
 # Phase 2.6 전역 선별(ai_select_articles) 전용 모델.
-# 2026-07-04 B4로 gpt-4o-mini 다운그레이드 시도 → 7/4~7/5 이틀 연속 283개 규모에서
-# timeout=120s 초과(재시도를 꺼도 재현) 확인, gpt-4o로 롤백. 이후 2026-07-06부터
-# 지금까지 gpt-4o로 타임아웃 없이 안정 운영 확인되어 정식 채택(2026-07-10, 워크플로의
-# 임시 override였던 SELECTION_OPENAI_MODEL env var를 이 기본값으로 흡수).
+# 후보 300건을 timeout=120s 안에 처리해야 한다(2026-07 gpt-4o-mini는 초과해 제외).
+# gpt-6-luna는 2026-12-16 시험에서 250건 규모 선별을 통과했다.
 # CONFIG.selection_openai_model로 재정의 가능(문제 시 즉시 롤백용).
-OPENAI_SELECTION_MODEL_DEFAULT = "gpt-4o"
+OPENAI_SELECTION_MODEL_DEFAULT = OPENAI_MODEL_DEFAULT
 
 
 def openai_chat_params(model: str, *, max_tokens: int = None, temperature: float = None) -> dict:
@@ -1706,6 +1709,10 @@ def load_config():
 
     default_config = {
         'ai_model': 'openai',
+        # 기사 심층분석 전용 모델. 영향도 관문(newsletter_min_impact=High)이 Gemini의
+        # 등급 분포에 맞춰져 있다. 2026-12-16 비교에서 '높음' 이상 비율이 Gemini 28%,
+        # gpt-6-luna 7%라 luna로 분석하면 저장·게재 기사가 크게 준다.
+        'analysis_ai_model': 'gemini',
         'openai_api_key': os.environ.get('OPENAI_API_KEY', ''),
         'claude_api_key': os.environ.get('CLAUDE_API_KEY', ''),
         'gemini_api_key': os.environ.get('GEMINI_API_KEY', ''),
@@ -1735,7 +1742,7 @@ def load_config():
         'jaccard_threshold_numeric': 0.5,
         'jaccard_threshold_text': 0.6,
         # Phase 2.6 선별 모델 override (심층분석 ai_model과 별개, 즉시 롤백용).
-        # 기본값은 OPENAI_SELECTION_MODEL_DEFAULT(gpt-4o, 2026-07-10 정식 채택).
+        # 기본값은 OPENAI_SELECTION_MODEL_DEFAULT.
         # 비면 그 기본값 사용 — env var는 임시 실험/롤백 시에만 설정.
         'selection_openai_model': os.environ.get('SELECTION_OPENAI_MODEL', ''),
         # 하한 보충 품질 게이트 — True면 floor를 채울 때 비ICT/무신호 기사를 제외
@@ -1807,12 +1814,30 @@ log_info(f"   • 검색 키워드: {len(NAVER_QUERIES)}개")
 # API 키 기반 클라이언트 캐시 (설정 변경 시 자동 갱신)
 _clients_cache: Dict[str, object] = {}
 
-# 폴백 우선순위 (설정 모델 실패 시 순서대로 시도)
-_MODEL_FALLBACK_ORDER = ['openai', 'claude', 'gemini', 'perplexity']
+# 기사 분석 폴백 순서 (설정 모델 실패 시 순서대로 시도) — 등급 분포가 Gemini와 가까운 순
+_MODEL_FALLBACK_ORDER = ['gemini', 'perplexity', 'claude', 'openai']
+
+
+def _get_orchestrator_client():
+    """Perplexity Orchestrator 클라이언트 (OpenAI SDK 호환)"""
+    api_key = (CONFIG.get('perplexity_api_key', '') or os.environ.get('PERPLEXITY_API_KEY', '')).strip()
+    if not api_key or api_key == "YOUR_PERPLEXITY_API_KEY":
+        raise ConfigurationError("Perplexity API 키가 설정되지 않았습니다.")
+
+    cache_key = f"orchestrator_{api_key[:12]}"
+    if cache_key not in _clients_cache:
+        log_info("🔑 Perplexity Orchestrator 클라이언트 초기화 중...")
+        _clients_cache[cache_key] = openai.OpenAI(api_key=api_key, base_url=PERPLEXITY_ORCHESTRATOR_URL)
+    return _clients_cache[cache_key]
 
 
 def get_openai_client():
-    """OpenAI 클라이언트 (설정 변경 자동 반영)"""
+    """OpenAI 모델의 대화 요청용 클라이언트. 임베딩은 get_openai_embedding_client를 쓴다."""
+    return _get_orchestrator_client() if OPENAI_VIA_PERPLEXITY else get_openai_embedding_client()
+
+
+def get_openai_embedding_client():
+    """OpenAI에 직접 요청하는 클라이언트 (설정 변경 자동 반영)"""
     api_key = CONFIG.get('openai_api_key', '') or OPENAI_API_KEY
     if not api_key or api_key == "YOUR_OPENAI_API_KEY":
         raise ConfigurationError("OpenAI API 키가 설정되지 않았습니다.")
@@ -1844,21 +1869,8 @@ def get_claude_client():
 
 
 def get_perplexity_client():
-    """Perplexity 클라이언트 (설정 변경 자동 반영)"""
-    api_key = CONFIG.get('perplexity_api_key', '')
-    if not api_key or api_key == "YOUR_PERPLEXITY_API_KEY":
-        raise ConfigurationError("Perplexity API 키가 설정되지 않았습니다.")
-
-    cache_key = f"perplexity_{api_key[:12]}"
-    if cache_key not in _clients_cache:
-        log_info("🔑 Perplexity 클라이언트 초기화 중...")
-        import httpx
-        _clients_cache[cache_key] = openai.OpenAI(
-            api_key=api_key,
-            base_url="https://api.perplexity.ai",
-            http_client=httpx.Client(verify=False),
-        )
-    return _clients_cache[cache_key]
+    """Perplexity 모델용 클라이언트"""
+    return _get_orchestrator_client()
 
 
 def get_gemini_client():
@@ -1930,7 +1942,7 @@ def check_model_health(model_name: str) -> tuple:
                 # FIX: 하드코딩된 모델명을 상수로 교체
                 model=PERPLEXITY_MODEL_DEFAULT,
                 messages=[{"role": "user", "content": "hi"}],
-                max_tokens=3,
+                **openai_chat_params(PERPLEXITY_MODEL_DEFAULT, max_tokens=16),
             )
             return True, "정상"
 
@@ -2824,15 +2836,14 @@ def _phase5_retry_call(model_name: str, retry_prompt: str) -> str:
     try:
         client = get_ai_client(model_name)
         if model_name in ('openai', 'perplexity'):
-            _params = (openai_chat_params(OPENAI_MODEL_DEFAULT, max_tokens=3500, temperature=0.3)
-                       if model_name == 'openai' else {'max_tokens': 3500, 'temperature': 0.3})
+            _model = OPENAI_MODEL_DEFAULT if model_name == 'openai' else PERPLEXITY_MODEL_DEFAULT
             resp = client.chat.completions.create(
-                model=OPENAI_MODEL_DEFAULT if model_name == 'openai' else PERPLEXITY_MODEL_DEFAULT,
+                model=_model,
                 messages=[
                     {"role": "system", "content": "당신은 ICT 표준 정책 분석 최고 전문가입니다."},
                     {"role": "user", "content": retry_prompt}
                 ],
-                **_params,
+                **openai_chat_params(_model, max_tokens=3500, temperature=0.3),
             )
             return resp.choices[0].message.content or ''
         elif model_name == 'claude':
@@ -3165,7 +3176,7 @@ def filter_news_by_ai(
                     {"role": "system", "content": f"당신은 ICT 표준 정책 전문가의 유능한 보좌관입니다. 주어진 뉴스 목록에서 **중복을 철저히 제거**하고, 정책적 중요도가 가장 높은 {target_count}개를 골라 번호만 응답합니다."},
                     {"role": "user", "content": prompt}
                 ],
-                temperature=0.0,
+                **openai_chat_params(PERPLEXITY_MODEL_DEFAULT, temperature=0.0),
             )
             selected_indices_str = response.choices[0].message.content
 
@@ -3579,7 +3590,10 @@ def analyze_news_with_ai(news_item, max_retries=3, ai_model: str = None):
 """
 
     # ── 폴백 체인 구성 ────────────────────────────────────────────────
-    primary_model = ai_model if ai_model is not None else CONFIG.get('ai_model', 'openai')
+    _default_model = CONFIG.get('ai_model', 'openai')
+    primary_model = ai_model or _default_model
+    if primary_model == _default_model:  # 따로 고르지 않았으면 분석 전용 모델을 쓴다
+        primary_model = CONFIG.get('analysis_ai_model') or primary_model
     fallback_order = [primary_model] + [m for m in _MODEL_FALLBACK_ORDER if m != primary_model]
 
     failed_models: list = []   # [(model_name, reason), ...]
@@ -3635,8 +3649,7 @@ def analyze_news_with_ai(news_item, max_retries=3, ai_model: str = None):
                             {"role": "system", "content": "당신은 ICT 표준 정책 분석 최고 전문가입니다. 제공된 기사 본문만을 근거로 분석하며, 중요한 부분은 문맥을 고려하여 의미 단위로 **별표**로 강조합니다. 단편적인 키워드가 아닌 의미 있는 구문 단위로 강조하세요."},
                             {"role": "user", "content": prompt}
                         ],
-                        temperature=0.3,
-                        max_tokens=3500,
+                        **openai_chat_params(PERPLEXITY_MODEL_DEFAULT, max_tokens=4096, temperature=0.3),
                     )
                     analysis = response.choices[0].message.content
                     if hasattr(response, 'usage') and response.usage:
@@ -7819,15 +7832,14 @@ score 2(산업계 핵심 동향)에 해당하는 기사는 뉴스 목록에 사�
             log_warning(f"[Phase 2.6] 알 수 없는 ai_model '{ai_model}' — OpenAI로 대체 (설정 오타 확인 필요)")
         client = get_ai_client('perplexity' if ai_model == 'perplexity' else 'openai')
         # 위와 동일한 이유로 SDK 자동 재시도 비활성화 (빠른 실패 → graceful fallback)
-        _params = ({'temperature': 0.0} if ai_model == 'perplexity'
-                   else openai_chat_params(_selection_openai_model, temperature=0.0))
+        _model = PERPLEXITY_MODEL_DEFAULT if ai_model == 'perplexity' else _selection_openai_model
         response = client.with_options(max_retries=0).chat.completions.create(
-            model=PERPLEXITY_MODEL_DEFAULT if ai_model == 'perplexity' else _selection_openai_model,
+            model=_model,
             messages=[
                 {"role": "system", "content": system_msg},
                 {"role": "user", "content": prompt},
             ],
-            **_params,
+            **openai_chat_params(_model, temperature=0.0),
             timeout=120,
         )
         raw = response.choices[0].message.content

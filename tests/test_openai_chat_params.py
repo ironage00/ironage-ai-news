@@ -36,8 +36,6 @@ def test_openai_calls_go_through_helper(name):
     assert calls
     for call in calls:
         kwargs = {k.arg: ast.unparse(k.value) for k in call.keywords if k.arg}
-        if kwargs['model'] == 'PERPLEXITY_MODEL_DEFAULT':
-            continue
         assert not {'temperature', 'max_tokens'} & kwargs.keys(), f'{name}:{call.lineno}'
 
 
@@ -56,6 +54,7 @@ def test_analysis_works_with_next_model(monkeypatch):
 
     monkeypatch.setattr(news_engine, 'OPENAI_MODEL_DEFAULT', 'gpt-6-luna')
     monkeypatch.setattr(news_engine, '_MODEL_FALLBACK_ORDER', ['openai'])
+    monkeypatch.setitem(news_engine.CONFIG, 'analysis_ai_model', 'openai')
     monkeypatch.setattr(news_engine, 'get_ai_client', lambda name: Client)
     news_engine.analyze_news_with_ai({'title': 't', 'link': 'l', 'content': '본문 ' * 100}, ai_model='openai')
     assert sent['model'] == 'gpt-6-luna'

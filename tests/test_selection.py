@@ -574,9 +574,7 @@ class _FakeClient:
 
 
 def test_selection_uses_default_model(monkeypatch):
-    # 2026-07-10: gpt-4o-mini는 283개 규모에서 timeout=120s 초과 재현되어
-    # gpt-4o로 확정(OPENAI_SELECTION_MODEL_DEFAULT). 심층분석 모델과 우연히
-    # 같아졌더라도, 선별이 CONFIG override 없이 이 상수를 쓰는지가 검증 대상.
+    # 선별이 CONFIG override 없이 이 상수를 쓰는지가 검증 대상.
     captured = []
     monkeypatch.setattr(news_engine, 'get_ai_client', lambda name: _FakeClient(captured))
     ai_select_articles([{'title': '기사1'}], ai_model='openai', target_count=5)

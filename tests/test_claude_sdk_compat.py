@@ -64,6 +64,9 @@ def sleeps(monkeypatch):
 
 
 def _use_clients(monkeypatch, **clients):
+    # 이 파일의 시험은 'openai 실패 → claude' 순서를 전제로 한다
+    monkeypatch.setitem(news_engine.CONFIG, 'analysis_ai_model', '')
+    monkeypatch.setattr(news_engine, '_MODEL_FALLBACK_ORDER', ['openai', 'claude', 'gemini', 'perplexity'])
     monkeypatch.setattr(news_engine, 'get_ai_client', clients.__getitem__)
 
 

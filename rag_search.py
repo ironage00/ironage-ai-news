@@ -41,6 +41,7 @@ from news_engine import (
     DB_ENGINE,
     performance_monitor,
     get_openai_client,
+    get_openai_embedding_client,
     OPENAI_MODEL_DEFAULT,
     openai_chat_params,
 )
@@ -73,7 +74,7 @@ def _cosine_similarity(vec_a: List[float], vec_b: List[float]) -> float:
 
 def _embed_texts(texts: List[str]) -> List[List[float]]:
     """OpenAI API로 텍스트 리스트 임베딩 (배치)"""
-    client = get_openai_client()
+    client = get_openai_embedding_client()
     response = client.embeddings.create(
         model=EMBEDDING_MODEL,
         input=texts,
