@@ -183,3 +183,39 @@ def test_live_commerce_marketing_pattern_requires_bangsong_not_commerce(title):
     """'라이브 방송'(마케팅 홍보성 표현)만 잡고 '라이브 커머스'(플랫폼 기술
     기사에 흔한 표현)는 건드리지 않아야 한다."""
     assert _reason(title) is None
+
+# ── 2026-12-16: 검색어 약어 충돌·'전파' 동음이의어·투자 기사 ──
+
+@pytest.mark.parametrize('title,expected_reason', [
+    ('Axos Financial (NYSE:AX) Hits New 52-Week High', 'stock_title'),
+    ('AX adds 614 BMWs to replacement vehicle fleet - Business Motoring', 'acronym_collision'),
+    ('CRA updates disability tax credit application form - Investment Executive', 'acronym_collision'),
+    ('ITU Rector Prof. Dr. Hasan Mandal Paid Official Visits in China', 'acronym_collision'),
+    ('UAM receives $500,000 for wellness center from Windgate Foundation', 'acronym_collision'),
+    ("겨울 불청객 '노로바이러스' 3주 새 2배 ↑...사람 간 전파 주의", 'spread_homonym'),
+    ('iM "GS건설, 주택사업 정상화에 AI 데이터센터 기대⋯목표가↑"', 'stock_title'),
+])
+def test_acronym_spread_stock_filtered(title, expected_reason):
+    assert _reason(title) == expected_reason
+
+
+@pytest.mark.parametrize('title', [
+    'SK AX Creates Specialist Unit for AI Transformation in Manufacturing',
+    'Hansol PNS to Launch AX Project at ENF Technology\'s Ulsan Plant',
+    'Cyber Resilience Act (CRA) and the Future of Connected Appliances',
+    'Türkiye re-elected to ITU Council at Plenipotentiary Conference',
+    'International Telecommunication Union (ITU) shares new guidelines on spectrum',
+    'KT "6G 시대 미래 기술 UAM 2028년 상용화 추진"',
+    '화재 감지하는 기지국…전파로 드론 추적',
+    'AI로 감염병 전파경로 분석 5시간→30분',
+    '6G 상용화 2030년 목표가 흔들린다',
+])
+def test_legit_acronym_articles_pass(title):
+    assert _reason(title) is None
+
+
+def test_english_markers_match_whole_words():
+    """'ran'이 France·Iran에, 'itu'가 constitution에 걸려 강한 ICT로 통과하면 안 된다."""
+    from news_engine import _STRONG_ICT_RE
+    assert not _STRONG_ICT_RE.search('france and iran debate the constitution')
+    assert _STRONG_ICT_RE.search('open ran trial') and _STRONG_ICT_RE.search('new gpus')
