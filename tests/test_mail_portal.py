@@ -118,3 +118,11 @@ def test_newsletter_uses_issues_from_all_units(sent):
     body = html_part.get_payload(decode=True).decode("utf-8")
     issues = body[body.index("오늘의 이슈</td>"):body.index('class="doc-link-section"')]
     assert "타 단 기사" in issues and "전파단 기사" not in issues
+
+
+def test_pick_issues_keeps_one_article_per_quoted_event_name():
+    by_unit = {1: [{"title": "'6G 비전 페스트 2026' 폐막…AI·통신 융합 기술 공개", "n": 3}],
+               2: [{"title": "‘6G 비전 페스트 2026’ 폐막…정부 6G 연구개발 성과 첫 공개", "n": 2}],
+               3: [{"title": "‘피지컬 AI’에 꽂힌 K-ICT", "n": 1}], 4: [{"title": "'피지컬 AI' 국제표준 착수", "n": 0}]}
+    picked = mail_portal.pick_issues(by_unit, lambda a: a["n"], lambda a, b: False)
+    assert [a["n"] for a in picked] == [3, 1, 0]

@@ -66,6 +66,18 @@ def issue_articles(articles: list, limit: int = ISSUE_LIMIT) -> list[dict]:
     return list(picked.values())
 
 
+_QUOTED = re.compile(r"[\"'‘“「『《]([^\"'‘’“”「」『』《》]{6,40})[\"'’”」』》]")
+
+
+def shares_quoted_name(a, b) -> bool:
+    """두 제목이 같은 긴 이름(행사·사업명 등, 붙여 쓴 8자 이상)을 따옴표로 묶었으면 True.
+    '피지컬 AI'처럼 흔한 짧은 말은 보지 않는다."""
+    def names(title):
+        found = (re.sub(r"[\s\W_]+", "", m).lower() for m in _QUOTED.findall(html.unescape(str(title or ""))))
+        return {name for name in found if len(name) >= 8}
+    return bool(names(a) & names(b))
+
+
 def pick_issues(by_unit: dict, rank, same_event, limit: int = ISSUE_LIMIT) -> list[dict]:
     """전체 단의 오늘 기사에서 이슈를 뽑는다: 단마다 1위 1건 + 남는 자리는 순위 순.
 
@@ -78,7 +90,8 @@ def pick_issues(by_unit: dict, rank, same_event, limit: int = ISSUE_LIMIT) -> li
             if count <= 0 or len(picked) >= limit:
                 return
             title = _clean(article.get("title"))
-            if not title or any(title == _clean(p["title"]) or same_event(title, _clean(p["title"])) for p in picked):
+            if not title or any(title == _clean(p["title"]) or shares_quoted_name(title, _clean(p["title"]))
+                                or same_event(title, _clean(p["title"])) for p in picked):
                 continue
             picked.append(article)
             count -= 1
