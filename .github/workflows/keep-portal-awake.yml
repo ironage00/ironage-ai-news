@@ -1,0 +1,45 @@
+name: Keep Portal Awake
+
+# Streamlit Community Cloud 는 12시간 접속이 없으면 포털을 재운다.
+# 포털 저장소의 6시간 예약은 GitHub 이 자주 늦추거나 건너뛰어 15~21시간씩 비었다(2026-12 실측).
+# 그래서 두 가지로 깨운다.
+#  1) 매일 제시간(08:25 KST)에 시작되는 뉴스 수집에 맞춰 한 번 — 출근 시간 보장
+#  2) 매시간 예약 — 여러 번 건너뛰어도 12시간을 넘기지 않게
+on:
+  workflow_run:
+    workflows: ["Daily News Collection"]
+    types: [requested]
+  schedule:
+    - cron: "23 * * * *"  # 정각은 GitHub 예약이 몰려 더 자주 밀린다
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: keep-portal-awake
+  cancel-in-progress: false
+
+jobs:
+  wake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install Playwright
+        run: |
+          pip install -q playwright
+          python -m playwright install --with-deps chromium
+      - name: Open portal
+        # 깨우는 데 5분이 넘을 때가 있어(2026-12-12) 한 번 더 시도한다
+        run: python scripts/keep_portal_awake.py || python scripts/keep_portal_awake.py
+      - name: Upload screenshot on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: keep-portal-awake-failed
+          path: keep_portal_awake_failed.png
+          if-no-files-found: ignore
