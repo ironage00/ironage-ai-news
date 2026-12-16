@@ -7,6 +7,7 @@ from stock_titles import is_stock_title
     "SK증권 &quot;아우토크립트, 보안 수요 피지컬 AI로 확산…내년 영업익 흑자...",
     "[마켓인사이드] 실적 우려 씻은 오라클…AI 클라우드 성장으로 반전 시...",
     "코스피 AI 반도체주 급등",
+    "[GAM]AI 데이터센터가 키우는 中 ESS 시장① 2027년 '슈퍼사이클' 기대",
     "삼성전자 목표주가 상향…6G 수혜",
     "SKT 3분기 실적 발표",
     "Oracle shares jump on AI cloud growth",
