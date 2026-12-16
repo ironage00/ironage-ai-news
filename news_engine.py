@@ -4455,7 +4455,7 @@ def assign_user_unit(user_email: str, unit_id) -> bool:
         with get_db_session() as session:
             session.execute(sa_text(upsert_sql), {"email": user_email, "uid": unit_id})
             session.commit()
-        log_info(f"✅ 단 배정: {user_email} → unit_id={unit_id}")
+        log_info(f"✅ 단 배정 완료: unit_id={unit_id}")
         return True
     except Exception as e:
         log_warning(f"assign_user_unit 오류: {e}")
@@ -4554,7 +4554,8 @@ def generate_google_doc_report(analyzed_data, unit_name=None, unit_display=None)
         # 공유 드라이브 문서는 폴더 권한을 상속하므로 별도 공개 설정 불필요
         # (폴더 자체가 공개이거나 특정 멤버 공유인 경우 그대로 적용됨)
         document_url = f"https://docs.google.com/document/d/{document_id}/edit"
-        log_info(f"  > 공유 드라이브 폴더에 문서가 생성되었습니다: {document_url}")
+        # 실행 로그는 공개다. 문서 링크와 이메일 주소를 로그에 쓰지 않는다.
+        log_info("  > 공유 드라이브 폴더에 문서가 생성되었습니다.")
 
         requests_list = []
         index = 1
@@ -9159,7 +9160,7 @@ def run_all_units_daily(ai_model: str = None, target_unit_id: int = None) -> dic
             error_msg=f"[{unit_display}] 이메일 발송 실패",
             default_return=None
         )
-        log_info(f"   📧 이메일 발송 완료 → {receivers or '전역 수신자'}")
+        log_info(f"   📧 이메일 발송 완료 → {f'{len(receivers)}명' if receivers else '전역 수신자'}")
 
         # ── 8. 주간 엑셀 누적 저장 ──────────────────────────────────
         safe_execute(
@@ -9630,7 +9631,7 @@ def run_weekly_report():
 
     # user_settings에서 주간 구독자 이메일 취합
     subscribers = get_weekly_subscribers()
-    log_info(f"  📧 주간 구독자: {len(subscribers)}명 — {', '.join(subscribers)}")
+    log_info(f"  📧 주간 구독자: {len(subscribers)}명")
 
     log_info("\n[1/5] 최근 7일간 분석된 뉴스를 불러옵니다...")
     articles = load_news_from_db(days=7, is_analyzed=True)
@@ -9669,7 +9670,7 @@ def run_weekly_report():
         send_gmail_report(_fallback_title, articles, None, [], receivers=subscribers)
         return None
 
-    log_info(f"  ✅ 문서 생성 완료: {doc_url}")
+    log_info("  ✅ 문서 생성 완료")
 
     log_info("\n[4/5] 이메일 발송 중...")
     try:
@@ -9702,7 +9703,6 @@ def run_weekly_report():
     
     log_info("\n" + "=" * 60)
     log_info("✅ 주간 리포트 생성 완료!")
-    log_info(f"📄 문서 링크: {doc_url}")
     log_info("=" * 60)
     
     return doc_url
@@ -9754,7 +9754,7 @@ def run_monthly_report():
         log_error("❌ 구글 문서 생성에 실패했습니다.")
         return None
 
-    log_info(f"  ✅ 문서 생성 완료: {doc_url}")
+    log_info("  ✅ 문서 생성 완료")
 
     log_info("\n[4/5] 이메일 발송 중...")
     # FIX: 존재하지 않을 수 있는 함수 import를 try-except로 감싸기
@@ -9799,7 +9799,6 @@ def run_monthly_report():
     
     log_info("\n" + "=" * 60)
     log_info("✅ 월간 리포트 생성 완료!")
-    log_info(f"📄 문서 링크: {doc_url}")
     log_info("=" * 60)
     
     return doc_url

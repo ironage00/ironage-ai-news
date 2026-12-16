@@ -16,6 +16,7 @@ IRONAGE AI Analytics System v5.0
 - 향후 전망 항목 강화
 """
 
+import html
 import json
 import datetime
 import re
@@ -112,6 +113,16 @@ def generate_statistics_data(articles: List[Dict], period_days: int) -> Dict:
 # ==============================================================================
 # --- 2단계 AI 분석 공통 헬퍼 ---
 # ==============================================================================
+
+# 검색 강조용 태그만 지운다. <인터뷰> 같은 제목 속 꺾쇠는 남긴다.
+_TITLE_MARKUP = re.compile(r'</?(?:b|strong|em|i|u|font|span|br)(?:\s[^<>]*)?/?>', re.IGNORECASE)
+
+
+def _with_clean_titles(articles: List[Dict]) -> List[Dict]:
+    """제목의 HTML 태그와 문자 참조(&amp; 등)를 없앤 사본을 돌려준다."""
+    return [{**a, 'title': _TITLE_MARKUP.sub('', html.unescape(a.get('title') or '')).strip()}
+            for a in articles]
+
 
 def _build_title_link_map(articles: List[Dict]) -> Dict[str, str]:
     """기사 제목 → URL 매핑 딕셔너리 생성"""
@@ -301,6 +312,7 @@ def analyze_weekly_trends(articles: List[Dict]) -> Dict:
         log_warning("⚠️ 분석할 뉴스가 없습니다.")
         return {'summary': '분석할 데이터가 없습니다.', 'key_issues': [], 'trends': []}
 
+    articles = _with_clean_titles(articles)
     stats = generate_statistics_data(articles, period_days=7)
     title_link_map = _build_title_link_map(articles)
 
@@ -478,6 +490,7 @@ def analyze_monthly_trends(articles: List[Dict]) -> Dict:
         log_warning("⚠️ 분석할 뉴스가 없습니다.")
         return {'summary': '분석할 데이터가 없습니다.', 'key_issues': [], 'trends': []}
 
+    articles = _with_clean_titles(articles)
     stats = generate_statistics_data(articles, period_days=30)
     title_link_map = _build_title_link_map(articles)
 
@@ -915,7 +928,7 @@ def generate_trend_report_doc(analysis_result: Dict, report_type: str = 'weekly'
         except Exception as pe:
             log_warning(f"  ⚠️ 공유 설정 실패 (문서는 생성됨): {pe}")
 
-        log_info(f"  ✅ 공유 드라이브 폴더에 구글 문서 생성 완료: {doc_url}")
+        log_info("  ✅ 공유 드라이브 폴더에 구글 문서 생성 완료")
         return doc_url, report_title
 
     except Exception as e:
