@@ -181,6 +181,12 @@ def _build_news_summaries(articles: List[Dict], enriched: set, snippet_len: int 
     return summaries
 
 
+# 2026-12-16 시험 보고서를 기사와 대조하니 수치는 맞았지만, 근거 기사에 그 수치가 없거나
+# 제안 단계를 확정처럼 읽히게 쓴 문장이 있었다.
+FIGURE_RULES = """- related_articles에는 본문에 쓴 수치가 실제로 나온 기사를 먼저 넣을 것
+- 수치에는 기사에 적힌 대상·기간·범위를 함께 쓸 것 (예: 5개 사업자의 2025년 합계). 일부의 수치를 전체 수치처럼 쓰지 말 것
+- 제안·권고·계획·목표는 그 단계를 밝히고, 확정되거나 시행된 일처럼 쓰지 말 것. 기업이 스스로 밝힌 성능은 기업 발표임을 밝힐 것"""
+
 # GPT-4o 입력 한도(토큰). 입력 + 출력(max_tokens)이 이 값을 넘으면 400 오류로 분석 전체가 실패한다.
 OPENAI_CONTEXT_TOKENS = 128000
 PROMPT_SAFETY_TOKENS = 4000
@@ -392,6 +398,7 @@ def analyze_weekly_trends(articles: List[Dict]) -> Dict:
 규칙:
 - 모든 description/insights/outlook 서술은 "ㅇ"로 시작하는 개조식으로 작성
 - related_articles는 반드시 위 뉴스 목록에 실제로 존재하는 제목만 기재 (최대 3개)
+{FIGURE_RULES}
 - key_issues는 반드시 정확히 5개를 도출하십시오 (기사가 적더라도 관련 이슈를 묶어서 5개 채울 것)
 - key_issues의 description은 반드시 5개 이상 항목을 작성하고, 각 항목에 구체적 기업명·수치·기술명을 포함할 것
   예) ㅇ Ericsson이 발표한 6G 프리커서 테스트베드에서 1Tbps 전송 속도 달성
@@ -582,6 +589,7 @@ def analyze_monthly_trends(articles: List[Dict]) -> Dict:
 규칙:
 - 모든 서술은 "ㅇ"로 시작하는 개조식
 - related_articles는 위 뉴스 목록에 실제로 존재하는 제목만 (최대 3개)
+{FIGURE_RULES}
 - impact_level '상' 이슈 우선 배치, 최대 7개
 - technology_highlights 최대 5개
 """
