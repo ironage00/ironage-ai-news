@@ -1820,6 +1820,8 @@ def load_config():
         # 분석은 전량 수행되나 Medium 이하는 DB 미저장(포털·RAG·주간리포트도 청결) +
         # 뉴스레터 미게재. 'Low'로 두면 전량 저장·게재(필터 해제).
         'newsletter_min_impact': 'High',
+        # 키워드 상위 50건 밖의 AI 선별 기사를 단 메일에 넣을지: shadow=실행 요약에 비교만 / active=메일 반영 / off
+        'newsletter_ai_extra': 'shadow',
     }
     
     if config_file.exists():
@@ -3314,6 +3316,14 @@ def verify_deduplication(selected_news: List[Dict]) -> float:
 
         
         
+_BRACKETED_LINE = re.compile(r'^([ \t]*(?:ㅇ|○|•|-|\*)[ \t]+)\[([^\[\]\n]{10,})\][ \t]*$', re.MULTILINE)
+
+
+def _strip_line_brackets(text: str) -> str:
+    """글머리 문장 전체를 감싼 대괄호를 벗긴다. AI가 출력 양식의 [안내문] 모양을 따라 쓴 것(2026-12-17)."""
+    return _BRACKETED_LINE.sub(r'\1\2', text)
+
+
 def enforce_highlight_limit(analysis_text: str, max_ratio: float = 0.30) -> str:
     """AI 분석 결과에서 강조 비율을 30% 이하로 강제 제한"""
     highlights = re.findall(r'\*\*(.*?)\*\*', analysis_text)
@@ -3576,6 +3586,7 @@ def analyze_news_with_ai(news_item, max_retries=3, ai_model: str = None):
 ---
 
 # OUTPUT FORMAT
+(아래 대괄호 [ ] 안은 작성 안내입니다. 결과 문장을 대괄호로 묶지 마십시오.)
 
 ## **뉴스 심층 분석 보고서**
 
@@ -3605,8 +3616,14 @@ def analyze_news_with_ai(news_item, max_retries=3, ai_model: str = None):
   "impact_level": "Critical",
   "impact_reason": "영향도 판단 근거를 기사 내용에 근거하여 1~2문장으로 서술",
   "tta_action_item": "TTA 표준화본부가 즉시 취해야 할 구체적인 조치 사항",
-  "standardization_gap": "현재 표준화 현황과 기사 내용 간의 격차 분석"
+  "standardization_gap": "현재 표준화 현황과 기사 내용 간의 격차 분석",
+  "event_date": "YYYY-MM-DD",
+  "title_ko": ""
 }}
+
+**event_date·title_ko 작성 기준:**
+- `event_date`: 기사가 전하는 핵심 발표·사건이 실제로 있었던 날짜. 기사 게재일이나 앞으로의 시행·예정일이 아님. 본문에서 날짜를 알 수 없으면 추측하지 말고 빈 문자열 ""
+- `title_ko`: 뉴스 제목이 외국어일 때만 제목을 자연스러운 한국어로 번역(끝이 잘렸으면 본문에 있는 내용으로만 완성, 60자 이내). 제목이 한국어면 빈 문자열 ""
 
 **키워드 및 엔티티 추출 규칙:**
 - 엔티티 추출: 기사에서 핵심적인 역할을 하는 기업(`related_companies`), 기술(`key_technologies`), 국가(`target_countries`)의 이름을 각각의 배열에 담습니다. (없으면 빈 배열 [])
@@ -3634,6 +3651,7 @@ def analyze_news_with_ai(news_item, max_retries=3, ai_model: str = None):
 - **최소 50자 이상** 작성, 구체적 수치·일정·기구명 포함 필수
 - ⚠️ 반드시 기사에서 직접 언급된 기술·기구·이슈를 근거로 TTA 고유 행동 지침을 작성할 것. 아래 예시를 절대 그대로 복사하지 말 것 (예: "{_current_year}년 ITU-T FG-AI4EE 회의에서 에너지 효율 표준화 동향 파악 및 국내 의견서 제출 검토")
 - TTA는 **국가** 표준화 기관임. '도내', '지역', '지방' 한정 표현 절대 사용 금지 → '국내 산업계', '국내 기업', '국내 회원사' 등으로 표현
+- 위원회·조직 신설, 예산 확보처럼 기사에 근거가 없는 큰 조치를 단정하지 말 것 → "동향 확인", "의견 수렴", "참여 검토" 수준으로 기재
 - 이미 지난 과거 시점({_current_year - 1}년 이전) 기준의 조치사항 작성 금지 → 현재({_current_year}년) 또는 미래 시점의 실행 가능한 행동 지침만 기재
 
 **표준화 격차(standardization_gap) 작성 기준:**
@@ -3739,7 +3757,7 @@ def analyze_news_with_ai(news_item, max_retries=3, ai_model: str = None):
                     raise ValueError("AI가 빈 응답을 반환했습니다.")
 
                 # ── 후처리 (강조 비율 제한) ─────────────────────────
-                analysis = enforce_highlight_limit(analysis, max_ratio=0.30)
+                analysis = enforce_highlight_limit(_strip_line_brackets(analysis), max_ratio=0.30)
 
                 # ── 키워드 추출 ────────────────────────────────────
                 try:
@@ -3781,7 +3799,7 @@ def analyze_news_with_ai(news_item, max_retries=3, ai_model: str = None):
                     )
                     _retry_text = _phase5_retry_call(current_model, _retry_prompt)
                     if _retry_text and len(_retry_text) > 100:
-                        analysis = enforce_highlight_limit(_retry_text, max_ratio=0.30)
+                        analysis = enforce_highlight_limit(_strip_line_brackets(_retry_text), max_ratio=0.30)
                         news_item['ai_model_fallback'] = current_model + "_retry"
                         log_info(f"      🔄 Phase 5 재호출: {', '.join(_missing)} 섹션 보완됨")
 
@@ -4687,7 +4705,7 @@ def generate_google_doc_report(analyzed_data, unit_name=None, unit_display=None)
         index += _utf16_len(toc_header)
         
         for i, data in enumerate(analyzed_data[:20], 1):
-            toc_item = f"  {i}. {data['title'][:50]}...\n"
+            toc_item = f"  {i}. {mail_portal.display_title(data)[:50]}...\n"
             requests_list.append({'insertText': {'location': {'index': index}, 'text': toc_item}})
             requests_list.append({
                 'updateTextStyle': {
@@ -4707,7 +4725,7 @@ def generate_google_doc_report(analyzed_data, unit_name=None, unit_display=None)
 
         # 각 뉴스 아이템
         for i, data in enumerate(analyzed_data):
-            news_header = f"\n【 {i+1} 】 {data['title']}\n"
+            news_header = f"\n【 {i+1} 】 {mail_portal.display_title(data)}\n"
             requests_list.append({'insertText': {'location': {'index': index}, 'text': news_header}})
             requests_list.append({
                 'updateTextStyle': {
@@ -5297,6 +5315,10 @@ def send_gmail_report(
                 </div>"""
 
         _rank_display = data.get('_original_rank', i + 1)
+        _translated = mail_portal.translated_title(data)
+        _shown_title = mail_portal.html.escape(_translated) if _translated else data['title']
+        _origin_html = (f'<span class="meta-item">원제: {mail_portal.html.escape(mail_portal._clean(data["title"]))}</span>'
+                        if _translated else '')
         news_items_html += f"""
         <div class="news-card" style="border-top:3px solid {impact_color};">
             <div class="news-header">
@@ -5305,10 +5327,11 @@ def send_gmail_report(
                     <div style="margin-bottom:4px;">
                         <span style="display:inline-block;background:{impact_bg};color:{impact_color};border:1px solid {impact_color};border-radius:12px;padding:2px 10px;font-size:12px;font-weight:700;">{impact_icon} {impact_level}</span>
                     </div>
-                    <h3 class="news-title">{data['title']}</h3>
+                    <h3 class="news-title">{_shown_title}</h3>
                     <div class="news-meta">
                         <span class="meta-item">📰 {data['source']}</span>
                         <span class="meta-item">📅 {data['published']}</span>
+                        {_origin_html}
                         <a href="{data['link']}" class="news-link" target="_blank">원문 보기 →</a>
                     </div>
                 </div>
@@ -7931,6 +7954,22 @@ def _recent_title_snapshot(days: int = 2) -> list:
         ]
 
 
+ISSUE_FRESH_DAYS = 5  # '오늘의 이슈'에 싣는 소식의 나이 한도(일)
+
+
+def is_old_news(article: dict, today: datetime.date = None) -> bool:
+    """'오늘의 이슈'에서 뺄 지난 소식인가(2026-12-17).
+    이미 앞선 날 실은 기사이거나, 핵심 사건이 ISSUE_FRESH_DAYS일보다 오래됐으면 True.
+    날짜를 모르면 지난 소식으로 보지 않는다."""
+    if article.get('_seen_before'):
+        return True
+    try:
+        event = datetime.date.fromisoformat(str(json.loads(article.get('extracted_keywords') or '{}').get('event_date') or '').strip())
+    except (ValueError, TypeError, AttributeError):
+        return False
+    return ((today or _now_kst().date()) - event).days > ISSUE_FRESH_DAYS
+
+
 def _upsert_analyzed_article(item: Dict, unit_id, is_selected: bool, ai_model: str,
                              recent_titles=None) -> Optional[int]:
     """분석 성공한 기사 1건을 삽입(신규) 또는 갱신(기존 row 존재 시).
@@ -7962,6 +8001,10 @@ def _upsert_analyzed_article(item: Dict, unit_id, is_selected: bool, ai_model: s
     with get_db_session() as session:
         existing = session.query(NewsArticle).filter_by(link=link).first()
         if existing:
+            # 앞선 날 저장한 기사면 '오늘의 이슈'에서 뺀다. 같은 날 다시 돌린 실행은 해당 없음
+            if existing.collected_at:
+                _saved_day = (existing.collected_at + datetime.timedelta(hours=9)).date()
+                item['_seen_before'] = _saved_day < _now_kst().date()
             existing.is_analyzed = True
             existing.analysis_result = analysis
             existing.ai_model = ai_model
@@ -7986,6 +8029,7 @@ def _upsert_analyzed_article(item: Dict, unit_id, is_selected: bool, ai_model: s
             if similar_id is not None:
                 # 이 기사 자신의 row가 아니므로 reclassify 대상이 아니다 —
                 # 남의 row(similar_id)에 이 기사 키워드로 단을 바꾸면 안 됨.
+                item['_seen_before'] = True  # 같은 소식을 최근 이틀 안에 이미 실었다
                 return similar_id
 
             pub_date = None
@@ -8295,6 +8339,34 @@ _STANDARD_BODIES = [
     '3GPP', 'ITU', 'ITU-R', 'ITU-T', 'IEEE', 'ETSI', 'MPEG', 'oneM2M',
     'IETF', 'ISO', 'IEC', 'ATIS', 'CCSA', 'ARIB', 'TSDSI', 'TTA',
 ]
+
+
+def _pick_unit_articles(candidates: list, analysis_cache: dict, uid, min_impact: str, display: str) -> list:
+    """단 메일에 실을 기사: 중요도·주식 기사를 거르고 순위를 매겨 20건까지, 같은 주제는 1건만."""
+    kept = [analysis_cache[it['link']] for it in candidates if it['link'] in analysis_cache]
+    kept = [a for a in kept if _impact_at_least(a.get('impact_level'), min_impact)]
+    news = [a for a in kept if not is_stock_title(a.get('title'))]
+    if len(news) < len(kept):
+        log_info(f"   {display}: 주식·실적 기사 {len(kept) - len(news)}건 메일 제외")
+    news.sort(key=lambda a: _newsletter_rank_key(a, uid), reverse=True)
+    picked = _dedup_analyzed_by_keywords(news[:20], threshold=0.30)
+    if len(picked) < len(news[:20]):
+        log_info(f"   {display}: {len(news[:20])}→{len(picked)}개 (의미 중복 {len(news[:20]) - len(picked)}건 클러스터링)")
+    return picked
+
+
+def extra_preview_lines(preview: dict, names: dict, mode: str) -> list:
+    """Actions 요약: AI가 고른 기사를 후보에 넣으면 단별 메일이 어떻게 바뀌는지(제목 비교)."""
+    if not preview:
+        return []
+    lines = ["", f"### 단별 메일 기사 보충 (mode={mode}" + (", 메일에는 아직 반영 안 됨)" if mode == 'shadow' else ")"), ""]
+    for uid, (current, proposed) in preview.items():
+        before, after = {a['link'] for a in current}, {a['link'] for a in proposed}
+        lines.append(f"**{names.get(uid, uid)}** {len(current)}건 → {len(proposed)}건")
+        lines += [f"- ➕ {mail_portal.display_title(a)}" for a in proposed if a['link'] not in before]
+        lines += [f"- ➖ {mail_portal.display_title(a)}" for a in current if a['link'] not in after]
+        lines.append("")
+    return lines
 
 
 def save_issue_picks(issues: list, run_date: str = None) -> int:
@@ -8631,36 +8703,31 @@ def run_all_units_daily_optimized(ai_model: str = None) -> dict:
     # _pool[:_TOP]로 룰 top-50만 사용 — Phase 3에서 AI 선별 계측용으로 추가 편입한
     # top-50 밖 기사가 뉴스레터 소재에 섞여 들어오는 것을 차단(섀도 무영향 원칙 유지).
     _all_unit_analyzed: dict = {}
+    _extra_preview: dict = {}
+    _extra_mode = CONFIG.get('newsletter_ai_extra', 'shadow')
     for _uid, _udata in unit_cfgs.items():
-        _pool = unit_pools.get(_uid, [])[:_TOP]
-        _analyzed = [analysis_cache[it['link']] for it in _pool if it['link'] in analysis_cache]
-        _kept = [a for a in _analyzed if _impact_at_least(a.get('impact_level'), _min_impact)]
-        _stock = [a for a in _kept if is_stock_title(a.get('title'))]
-        if _stock:
-            log_info(f"   {_udata['display']}: 주식·실적 기사 {len(_stock)}건 메일 제외")
-            _kept = [a for a in _kept if not is_stock_title(a.get('title'))]
-        # 룰 점수(제목 키워드 카운트) 순서 그대로 컷하지 않고, impact_level·표준화
-        # 연계 신호를 우선한 순위로 재정렬 후 상위 20건을 뽑는다(2026-08-05).
-        _kept.sort(key=lambda a, _u=_uid: _newsletter_rank_key(a, _u), reverse=True)
-        _all_unit_analyzed[_uid] = _kept[:20]
+        _pool = unit_pools.get(_uid, [])
+        _current = _pick_unit_articles(_pool[:_TOP], analysis_cache, _uid, _min_impact, _udata['display'])
+        if _extra_mode in ('shadow', 'active'):
+            # 키워드 점수 상위 50건 밖이라도 AI가 고른 기사는 후보에 넣는다(2026-12-17).
+            _wide = _pool[:_TOP] + [it for it in _pool[_TOP:] if it['link'] in _selected_links]
+            _proposed = _pick_unit_articles(_wide, analysis_cache, _uid, _min_impact, _udata['display'] + '(보충안)')
+            _extra_preview[_uid] = (_current, _proposed)
+            if _extra_mode == 'active':
+                _current = _proposed
+        _all_unit_analyzed[_uid] = _current
 
-    # Phase 3.6: 키워드 기반 의미적 중복 클러스터링 (타이틀 유사도로 잡히지 않는 동일 주제 제거)
-    log_info("[Phase 3.6] 분析 결과 키워드 기반 의미적 중복 클러스터링 (threshold=0.30)")
-    for _uid3 in list(_all_unit_analyzed.keys()):
-        _a_before = len(_all_unit_analyzed[_uid3])
-        _all_unit_analyzed[_uid3] = _dedup_analyzed_by_keywords(
-            _all_unit_analyzed[_uid3], threshold=0.30
-        )
-        _a_after = len(_all_unit_analyzed[_uid3])
-        if _a_before > _a_after:
-            log_info(f"   {unit_cfgs[_uid3]['display']}: {_a_before}→{_a_after}개 (의미 중복 {_a_before - _a_after}건 클러스터링)")
+    for _line in extra_preview_lines(_extra_preview, {u: c['display'] for u, c in unit_cfgs.items()}, _extra_mode):
+        if _line:
+            log_info(f"   [보충 비교] {_line}")
 
     # 메일 포털 칸의 '오늘의 이슈' — 포털 홈처럼 전체 단에서 뽑아 모든 단 메일에 같은 목록을 싣는다
     _portal_issues = safe_execute(
         lambda: mail_portal.pick_issues(
             _all_unit_analyzed,
             rank=lambda a: _newsletter_rank_key(a, None),
-            same_event=lambda x, y: is_similar_news(x, y, threshold_numeric=0.35, threshold_text=0.50)),
+            same_event=lambda x, y: is_similar_news(x, y, threshold_numeric=0.35, threshold_text=0.50),
+            old=is_old_news),
         error_msg="오늘의 이슈 선정 실패",
         default_return=[],
     ) or []
@@ -8847,6 +8914,7 @@ def run_all_units_daily_optimized(ai_model: str = None) -> dict:
                     f"| {len(unit_pools.get(_uid_s, []))} "
                     f"| {_final_n}{_mark} |"
                 )
+            _md += extra_preview_lines(_extra_preview, {u: c['display'] for u, c in unit_cfgs.items()}, _extra_mode)
             _errs = [
                 f"- [{_d}] {'; '.join(_r['errors'])}"
                 for _d, _r in summary.items() if _r.get('errors')
