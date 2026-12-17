@@ -7,6 +7,7 @@ SVG는 메일에서 보이지 않고, 포털 저장소는 비공개라 외부 �
 from __future__ import annotations
 
 import html
+import json
 import os
 import re
 from pathlib import Path
@@ -31,6 +32,25 @@ def portal_link(page: str = "", article_id: int | None = None) -> str:
 
 def _clean(value) -> str:
     return " ".join(_TAG.sub("", html.unescape(str(value or ""))).split())
+
+
+_HANGUL = re.compile(r"[가-힣]")
+
+
+def translated_title(article: dict) -> str:
+    """외국어 제목이면 AI가 붙인 한국어 번역 제목(extracted_keywords 의 title_ko), 없으면 빈 문자열."""
+    if _HANGUL.search(_clean(article.get("title"))):
+        return ""
+    try:
+        korean = _clean(json.loads(article.get("extracted_keywords") or "{}").get("title_ko"))
+    except (ValueError, TypeError, AttributeError):
+        return ""
+    return korean if _HANGUL.search(korean) else ""
+
+
+def display_title(article: dict) -> str:
+    """화면·메일에 보일 제목: 외국어 제목은 한국어 번역, 나머지는 원래 제목."""
+    return translated_title(article) or _clean(article.get("title"))
 
 
 def _one_line(title, width: int = 70) -> str:
@@ -78,11 +98,14 @@ def shares_quoted_name(a, b) -> bool:
     return bool(names(a) & names(b))
 
 
-def pick_issues(by_unit: dict, rank, same_event, limit: int = ISSUE_LIMIT) -> list[dict]:
+def pick_issues(by_unit: dict, rank, same_event, limit: int = ISSUE_LIMIT, old=lambda article: False) -> list[dict]:
     """전체 단의 오늘 기사에서 이슈를 뽑는다: 단마다 1위 1건 + 남는 자리는 순위 순.
 
     포털 홈 '주요 이슈'와 같은 방식. 모든 단 메일에 같은 목록이 실린다.
-    by_unit: {단: 기사 목록}, rank(기사) → 큰 값이 먼저, same_event(제목, 제목) → 같은 소식이면 True."""
+    by_unit: {단: 기사 목록}, rank(기사) → 큰 값이 먼저, same_event(제목, 제목) → 같은 소식이면 True.
+    old(기사) → 지난 소식이면 True: 이슈에서 뺀다. 새 소식이 하나도 없는 날만 그대로 쓴다."""
+    fresh = {unit: [a for a in articles if not old(a)] for unit, articles in by_unit.items()}
+    by_unit = fresh if any(fresh.values()) else by_unit
     picked: list[dict] = []
 
     def take(articles: list, count: int) -> None:
@@ -115,7 +138,7 @@ def portal_strip_html(articles: list) -> str:
     issues = "".join(
         f'<div style="{FONT}font-size:14px;line-height:1.35;padding:2px 0;">'
         f'<a href="{html.escape(issue_link(article))}" target="_blank" style="color:#16181d;text-decoration:none;">'
-        f'{html.escape(_one_line(article.get("title")))}</a></div>'
+        f'{html.escape(_one_line(display_title(article)))}</a></div>'
         for article in issue_articles(articles))
     issue_row = (
         f'<table {_TABLE} style="margin-top:8px;"><tr>'
