@@ -473,6 +473,7 @@ def answer_with_rag(
     top_k: int = TOP_K_DEFAULT,
     days: Optional[int] = None,
     unit_id: Optional[int] = None,
+    articles: Optional[List[Dict]] = None,
 ) -> Dict:
     """
     하이브리드 검색(임베딩 유사도 + 키워드 매칭)으로 커버한 후
@@ -483,6 +484,7 @@ def answer_with_rag(
         top_k: 반환할 최대 기사 수
         days: None이면 전체, 숫자면 최근 N일 내 기사만
         unit_id: None이면 전체 단, 숫자면 해당 단 기사만
+        articles: 근거로 쓸 기사 목록. 주면 검색을 건너뛰고 이 기사만 쓴다.
 
     Returns:
         Dict: {answer, sources, query}
@@ -490,29 +492,33 @@ def answer_with_rag(
     unit_label = f"unit_id={unit_id}" if unit_id is not None else "전체"
     log_info(f"💬 RAG 하이브리드 검색: '{query[:60]}' ({unit_label})")
 
-    # ① 미임베딩 기사 처리 (최대 50개씩)
-    embed_unprocessed_articles(limit=EMBED_BATCH_SIZE)
+    if articles is not None:
+        # 부르는 쪽이 근거 기사를 이미 알고 있으면 검색하지 않는다.
+        merged: List[Dict] = [{**a, 'title': _clean_title(a.get('title') or '')} for a in articles]
+    else:
+        # ① 미임베딩 기사 처리 (최대 50개씩)
+        embed_unprocessed_articles(limit=EMBED_BATCH_SIZE)
 
-    # ② 임베딩 유사도 검색
-    emb_results = search_similar_articles(query, top_k=top_k, days=days, unit_id=unit_id)
-    for r in emb_results:
-        r['search_type'] = 'embedding'
+        # ② 임베딩 유사도 검색
+        emb_results = search_similar_articles(query, top_k=top_k, days=days, unit_id=unit_id)
+        for r in emb_results:
+            r['search_type'] = 'embedding'
 
-    # ③ 키워드 텍스트 검색 (단 필터 적용)
-    kw_results = _keyword_search_articles(query, top_k=top_k, days=days, unit_id=unit_id)
+        # ③ 키워드 텍스트 검색 (단 필터 적용)
+        kw_results = _keyword_search_articles(query, top_k=top_k, days=days, unit_id=unit_id)
 
-    # ④ 병합 · 중복 제거 — 임베딩 우선, 같은 기사 재등장 시 스코어 최대값 유지
-    emb_ids = {r['id'] for r in emb_results}
-    merged: List[Dict] = list(emb_results)
-    for r in kw_results:
-        if r['id'] not in emb_ids:
-            merged.append(r)
+        # ④ 병합 · 중복 제거 — 임베딩 우선, 같은 기사 재등장 시 스코어 최대값 유지
+        emb_ids = {r['id'] for r in emb_results}
+        merged = list(emb_results)
+        for r in kw_results:
+            if r['id'] not in emb_ids:
+                merged.append(r)
 
-    # ⑤ 분석 결과 있는 기사 우선 + 유사도 내림차순
-    merged.sort(
-        key=lambda x: (1 if x.get('analysis_result') else 0, x.get('similarity', 0)),
-        reverse=True,
-    )
+        # ⑤ 분석 결과 있는 기사 우선 + 유사도 내림차순
+        merged.sort(
+            key=lambda x: (1 if x.get('analysis_result') else 0, x.get('similarity', 0)),
+            reverse=True,
+        )
 
     # 컨텍스트에 사용할 기사: 분석 결과 보유 우선 최대 top_k*2개
     ctx_articles = merged[:top_k * 2]
@@ -610,7 +616,8 @@ def answer_with_rag(
         log_error(f"❌ RAG 답변 생성 실패: {e}")
         return {
             'answer': f'답변 생성 중 오류가 발생했습니다: {e}',
-            'sources': articles,
+            'sources': ctx_articles,
+            'failed': True,
             'query': query,
         }
 

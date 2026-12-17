@@ -144,6 +144,19 @@ def node_detect_surges(state: Dict) -> Dict:
     return state
 
 
+def _articles_about(name: str, articles: List[Dict]) -> List[Dict]:
+    """이 엔티티가 추출된 기사만 고른다. 급등을 셀 때 쓴 기사와 같다."""
+    from knowledge_graph import _parse_entities
+    return [a for a in articles if any(name in group for group in _parse_entities(a))]
+
+
+def _cut_at_line(text: str, limit: int) -> str:
+    """limit 안에 온전히 들어가는 줄까지만 남긴다. 첫 줄부터 길면 글자 수로 자른다."""
+    if len(text) <= limit:
+        return text
+    return text[:limit + 1].rpartition('\n')[0].rstrip() or text[:limit].rstrip() + '…'
+
+
 def node_rag_retrieve(state: Dict) -> Dict:
     """급등 엔티티별 RAG 검색으로 관련 기사 컨텍스트 수집."""
     if not state['surges']:
@@ -159,7 +172,10 @@ def node_rag_retrieve(state: Dict) -> Dict:
             name = surge['name']
             query = f"{name} 관련 최신 동향 및 표준화 시사점"
             try:
-                result = answer_with_rag(query, top_k=3, days=state['days'])
+                result = answer_with_rag(
+                    query, top_k=3, articles=_articles_about(name, state['news_current']))
+                if result.get('failed'):  # 오류 문구가 보고서에 실리지 않게 한다
+                    raise RuntimeError('답변 생성 실패')
                 state['rag_context'][name] = result
                 _log(state, f"  ✅ [{name}] RAG 답변 생성")
             except Exception as e:
@@ -313,7 +329,7 @@ def node_append_to_doc(state: Dict) -> Dict:
             rag = state['rag_context'].get(s['name'], {})
             answer = rag.get('answer', '').strip()
             if answer:
-                rag_detail_lines.append(f"\n[{s['name']}]\n{answer[:400]}")
+                rag_detail_lines.append(f"\n[{s['name']}]\n{_cut_at_line(answer, 600)}")
 
         section_text = (
             "\n\n"
