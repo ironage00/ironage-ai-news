@@ -1358,7 +1358,7 @@ def send_trend_report_email(
 <div class="footer">
   <strong>한국정보통신기술협회(TTA)</strong><br>
   본 리포트는 IRONAGE AI Analytics System (v5.0)을 통해 자동 생성되었습니다.<br>
-  © 2025 TTA. All rights reserved.
+  © {datetime.datetime.now().year} TTA. All rights reserved.
 </div>
 
 </body></html>"""

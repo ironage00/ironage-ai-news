@@ -57,6 +57,7 @@ from email.utils import formatdate
 from email.header import Header
 
 import mail_portal
+import mail_quality
 from stock_titles import is_stock_title
 
 # 날짜 처리
@@ -3523,6 +3524,7 @@ def analyze_news_with_ai(news_item, max_retries=3, ai_model: str = None):
     content = news_item.get('content', '')
     if len(content) < 100:
         return "본문이 충분하지 않아 분석할 수 없습니다."
+    _amount_source = f"{news_item.get('title') or ''}\n{content}"
 
     # ── 프롬프트 (모델 공통, 루프 밖에서 한 번만 생성) ──────────────────
     _today = datetime.date.today()
@@ -3596,6 +3598,7 @@ def analyze_news_with_ai(news_item, max_retries=3, ai_model: str = None):
 - **30% 규칙 엄수:** 전체 텍스트의 30% 이내만 강조 (절대 초과 금지)
 - **엄격한 근거 제시:** 모든 분석과 전망은 "기사에 따르면...", "OOO의 발언을 통해 볼 때..." 와 같이 명확한 근거를 제시해야 합니다.
 - **추론 금지:** 기사에 명시되지 않은 내용은 절대 언급하지 마십시오.
+- **금액 단위:** 1 million = 100만, 1 billion = 10억, 1 trillion = 1조로 옮기십시오. (예: $15 billion → 150억 달러, $19.6 billion → 196억 달러, €225 million → 2억 2,500만 유로)
 - **구체성:** "큰 영향을 미칠 것"과 같은 추상적 표현 대신, "어떤 가치사슬(e.g., 칩셋, 단말, 플랫폼)에 어떤 변화를 유발할 것"처럼 구체적으로 서술하십시오.
 - **전문가적 문체:** '~로 판단됨', '~를 의미함', '~가 예상됨' 등 전문가의 분석적 어조를 일관되게 사용하십시오.
 
@@ -3779,7 +3782,8 @@ def analyze_news_with_ai(news_item, max_retries=3, ai_model: str = None):
                     raise ValueError("AI가 빈 응답을 반환했습니다.")
 
                 # ── 후처리 (강조 비율 제한) ─────────────────────────
-                analysis = enforce_highlight_limit(_strip_line_brackets(analysis), max_ratio=0.30)
+                analysis = mail_quality.fix_amount_units(_strip_line_brackets(analysis), _amount_source)
+                analysis = enforce_highlight_limit(analysis, max_ratio=0.30)
 
                 # ── 키워드 추출 ────────────────────────────────────
                 try:
@@ -3821,7 +3825,8 @@ def analyze_news_with_ai(news_item, max_retries=3, ai_model: str = None):
                     )
                     _retry_text = _phase5_retry_call(current_model, _retry_prompt)
                     if _retry_text and len(_retry_text) > 100:
-                        analysis = enforce_highlight_limit(_strip_line_brackets(_retry_text), max_ratio=0.30)
+                        analysis = mail_quality.fix_amount_units(_strip_line_brackets(_retry_text), _amount_source)
+                        analysis = enforce_highlight_limit(analysis, max_ratio=0.30)
                         news_item['ai_model_fallback'] = current_model + "_retry"
                         log_info(f"      🔄 Phase 5 재호출: {', '.join(_missing)} 섹션 보완됨")
 
@@ -4837,7 +4842,7 @@ def generate_google_doc_report(analyzed_data, unit_name=None, unit_display=None)
                 })
                 index += _utf16_len(gap_label)
 
-                gap_body = f"{std_gap}\n\n"
+                gap_body = str(std_gap).replace("**", "") + "\n\n"
                 requests_list.append({'insertText': {'location': {'index': index}, 'text': gap_body}})
                 requests_list.append({
                     'updateParagraphStyle': {
@@ -4867,7 +4872,7 @@ def generate_google_doc_report(analyzed_data, unit_name=None, unit_display=None)
             
             for k in range(1, len(sections), 2):
                 section_title = f"▶ {sections[k].strip()}\n"
-                section_body = sections[k+1].strip() + "\n\n"
+                section_body, _bold_spans = mail_quality.split_bold(sections[k+1].strip() + "\n\n")
                 
                 requests_list.append({'insertText': {'location': {'index': index}, 'text': section_title}})
                 requests_list.append({
@@ -4931,11 +4936,20 @@ def generate_google_doc_report(analyzed_data, unit_name=None, unit_display=None)
                     'updateTextStyle': {
                         'range': {'startIndex': index, 'endIndex': index + len(section_body)},
                         'textStyle': {
-                            'fontSize': {'magnitude': 11, 'unit': 'PT'}
+                            'fontSize': {'magnitude': 11, 'unit': 'PT'},
+                            'bold': False
                         },
-                        'fields': 'fontSize'
+                        'fields': 'fontSize,bold'
                     }
                 })
+                for _bold_start, _bold_end in _bold_spans:
+                    requests_list.append({
+                        'updateTextStyle': {
+                            'range': {'startIndex': index + _bold_start, 'endIndex': index + _bold_end},
+                            'textStyle': {'bold': True},
+                            'fields': 'bold'
+                        }
+                    })
                 index += _utf16_len(section_body)
             
             # ── TTA 검토과제 (뉴스 마지막 배치) ────────────────
@@ -4962,7 +4976,7 @@ def generate_google_doc_report(analyzed_data, unit_name=None, unit_display=None)
                 })
                 index += _utf16_len(tta_label)
 
-                tta_body = f"{tta}\n\n"
+                tta_body = str(tta).replace("**", "") + "\n\n"
                 requests_list.append({'insertText': {'location': {'index': index}, 'text': tta_body}})
                 requests_list.append({
                     'updateParagraphStyle': {
@@ -5005,7 +5019,7 @@ def generate_google_doc_report(analyzed_data, unit_name=None, unit_display=None)
         footer_text += f"문서 작성 완료: {_kst_now_doc.strftime('%Y년 %m월 %d일 %H:%M:%S')} (KST)\n"
         footer_text += f"한국정보통신기술협회(TTA) {_footer_unit}\n"
         footer_text += "IRONAGE AI Analytics System v5.0\n"
-        footer_text += "© 2024 TTA. All rights reserved.\n"
+        footer_text += f"© {_kst_now_doc.year} TTA. All rights reserved.\n"
         
         requests_list.append({'insertText': {'location': {'index': index}, 'text': footer_text}})
         requests_list.append({
@@ -5845,7 +5859,7 @@ def send_gmail_report(
                 <div class="footer-divider"></div>
                 <div class="footer-copyright">
                     본 리포트는 IRONAGE AI Analytics System을 통해 자동 생성되었습니다.<br>
-                    © 2024 TTA. All rights reserved.
+                    © {_now_kst().year} TTA. All rights reserved.
                 </div>
             </div>
         </div>
@@ -8432,15 +8446,20 @@ _STANDARD_BODIES = [
 ]
 
 
+def _is_mail_excluded(article: dict) -> bool:
+    """메일에 싣지 않는 기사: 주식·실적, 시장조사 보고서를 파는 유료 보도자료."""
+    return is_stock_title(article.get('title')) or mail_quality.is_paid_market_report(article)
+
+
 def _pick_unit_articles(candidates: list, analysis_cache: dict, uid, min_impact: str, display: str) -> list:
     """단 메일에 실을 기사: 중요도·주식 기사를 거르고 순위를 매겨 20건까지, 같은 주제는 1건만."""
     kept = [analysis_cache[it['link']] for it in candidates if it['link'] in analysis_cache]
     kept = [a for a in kept if _impact_at_least(a.get('impact_level'), min_impact)]
-    news = [a for a in kept if not is_stock_title(a.get('title'))]
+    news = [a for a in kept if not _is_mail_excluded(a)]
     if len(news) < len(kept):
-        log_info(f"   {display}: 주식·실적 기사 {len(kept) - len(news)}건 메일 제외")
+        log_info(f"   {display}: 주식·실적·유료 보도자료 {len(kept) - len(news)}건 메일 제외")
     news.sort(key=lambda a: _newsletter_rank_key(a, uid), reverse=True)
-    picked = _dedup_analyzed_by_keywords(news[:20], threshold=0.30)
+    picked = mail_quality.drop_same_event(_dedup_analyzed_by_keywords(news[:20], threshold=0.30))
     if len(picked) < len(news[:20]):
         log_info(f"   {display}: {len(news[:20])}→{len(picked)}개 (의미 중복 {len(news[:20]) - len(picked)}건 클러스터링)")
     return picked
@@ -8865,10 +8884,10 @@ def run_all_units_daily_optimized(ai_model: str = None) -> dict:
         if _weekday == 0:
             _acc = load_news_from_db(days=4, is_analyzed=True, unit_id=uid)
             _today_links = {r['link'] for r in analyzed}
-            _extra = [a for a in _acc if a['link'] not in _today_links and not is_stock_title(a.get('title'))]
+            _extra = [a for a in _acc if a['link'] not in _today_links and not _is_mail_excluded(a)]
             if _extra:
                 log_info(f"   [{display}] 주말 누적 기사 {len(_extra)}개 추가 포함")
-                analyzed = (_extra + analyzed)[:20]
+                analyzed = mail_quality.drop_same_event(_extra + analyzed)[:20]
 
         if not analyzed:
             unit_result['errors'].append('분析 결과 없음')
