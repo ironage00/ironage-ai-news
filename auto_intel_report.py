@@ -26,8 +26,10 @@ def _now_kst() -> datetime.datetime:
 
 from sqlalchemy import text
 
+import mail_quality
 from news_engine import (
     load_news_from_db,
+    _is_mail_excluded,
     get_openai_client,
     OPENAI_MODEL_DEFAULT,
     openai_chat_params,
@@ -87,21 +89,26 @@ def _log(state: Dict, msg: str):
 # --- 노드 함수들 ---
 # ==============================================================================
 
+def _usable_articles(articles: List[Dict]) -> List[Dict]:
+    """주식·실적 기사와 유료 보도자료를 빼고, 저장된 분석의 외화 금액 오류를 원문과 대조해 고친다.
+    2026-12-17 이전에 저장된 분석에는 '$15 billion → 15억 달러' 같은 오류가 남아 있다."""
+    return [{**a, 'analysis_result': mail_quality.fix_amount_units(
+                 a.get('analysis_result'), mail_quality.source_text([a]))}
+            for a in articles if a.get('extracted_keywords') and not _is_mail_excluded(a)]
+
+
 def node_load_data(state: Dict) -> Dict:
     """현재 기간 + 이전 기간 뉴스 로드."""
     days = state['days']
     _log(state, f"[1/7] 뉴스 데이터 로드 중 (최근 {days}일 + 이전 {days}일)...")
 
-    news_current = [
-        n for n in load_news_from_db(days=days, is_analyzed=True)
-        if n.get('extracted_keywords')
-    ]
+    news_current = _usable_articles(load_news_from_db(days=days, is_analyzed=True))
 
     cutoff = _now_kst() - datetime.timedelta(days=days)
     news_all_prev = load_news_from_db(days=days * 2, is_analyzed=True)
     news_prev = [
-        n for n in news_all_prev
-        if n.get('extracted_keywords') and _before(n.get('collected_at'), cutoff)
+        n for n in _usable_articles(news_all_prev)
+        if _before(n.get('collected_at'), cutoff)
     ]
 
     state['news_current'] = news_current
@@ -324,10 +331,12 @@ def node_append_to_doc(state: Dict) -> Dict:
                 f"{s['prev_count']}→{s['curr_count']}회"
             )
 
+        source = mail_quality.source_text(state['news_current'])
         rag_detail_lines = []
         for s in state['surges']:
             rag = state['rag_context'].get(s['name'], {})
-            answer = rag.get('answer', '').strip()
+            answer = mail_quality.fix_amount_units(
+                mail_quality.plain_markdown(rag.get('answer', '')), source)
             if answer:
                 rag_detail_lines.append(f"\n[{s['name']}]\n{_cut_at_line(answer, 600)}")
 
@@ -339,7 +348,7 @@ def node_append_to_doc(state: Dict) -> Dict:
             "【 이번 기간 급등 엔티티 】\n"
             + '\n'.join(surge_lines)
             + "\n\n【 AI 종합 분석 】\n"
-            + state['surge_narrative']
+            + mail_quality.fix_amount_units(mail_quality.plain_markdown(state['surge_narrative']), source)
             + ("\n\n【 엔티티별 RAG 심층 분석 】\n" + '\n'.join(rag_detail_lines) if rag_detail_lines else "")
             + "\n\n"
             "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
