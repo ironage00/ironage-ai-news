@@ -276,7 +276,7 @@ def node_build_report(state: Dict) -> Dict:
             if m:
                 state['doc_id'] = m.group(1)
 
-        _log(state, f"  ✅ 베이스 리포트 생성: {doc_url}")
+        _log(state, "  ✅ 베이스 리포트 생성 완료" if doc_url else "  ⚠️ 베이스 리포트 문서 생성 실패")
 
     except Exception as e:
         log_error(f"베이스 리포트 생성 실패: {e}")
@@ -520,7 +520,7 @@ def run_auto_intel_report(
     _log(state, f"\n{'='*50}")
     _log(state, f"✅ 자율 인텔리전스 리포트 완료")
     _log(state, f"   급등 엔티티: {len(state['surges'])}개")
-    _log(state, f"   문서 URL: {state.get('doc_url', '없음')}")
+    _log(state, f"   문서: {'생성됨' if state.get('doc_url') else '없음'}")
     _log(state, f"   이메일 발송: {'✅' if state['email_sent'] else '건너뜀'}")
     if state['errors']:
         _log(state, f"   경고/오류: {', '.join(state['errors'])}")
