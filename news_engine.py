@@ -432,6 +432,28 @@ class ScoreImpactSample(Base):
         return f"<ScoreImpactSample(score={self.phase26_score}, impact='{self.impact_level}')>"
 
 
+class DecisionSample(Base):
+    """기록 전용 — Perplexity Decisions 판정과 기존 중요도를 나란히 쌓는다(2026-12-16). 선별·발송에는 쓰지 않는다."""
+    __tablename__ = 'decision_samples'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    run_ts = Column(DateTime, default=lambda: datetime.datetime.now(datetime.timezone.utc), index=True)
+    run_date = Column(String(10), index=True)   # KST 기준 'YYYY-MM-DD'
+    link = Column(String(1000))
+    unit_id = Column(Integer)
+    model = Column(String(40))
+    stock = Column(Float)                       # 투자 정보 중심일 확률 0~1
+    offtopic = Column(Float)                    # ICT 무관일 확률 0~1
+    value = Column(Float)                       # 중요도 기대값 0~3
+    phase26_score = Column(Integer, nullable=True)
+    was_selected = Column(Boolean, default=False)
+    impact_level = Column(String(10))
+
+
+event.listen(DecisionSample.__table__, 'after_create',
+             DDL('ALTER TABLE decision_samples ENABLE ROW LEVEL SECURITY').execute_if(dialect='postgresql'))
+
+
 class StandardizationGap(Base):
     """표준화 공백/선점 필요 영역 누적 DB"""
     __tablename__ = 'standardization_gaps'
@@ -6684,6 +6706,74 @@ def _persist_score_impact_samples(analysis_cache: dict, sel_info: dict,
     return n
 
 
+# 별칭(-latest)은 새 모델로 바뀔 수 있어 버전을 고정한다. 바꾸면 이전 표본과 섞지 않는다.
+DECISIONS_MODEL = 'pplx-decider-v1.3'
+_DECISIONS_URL = 'https://api.perplexity.ai/v1/decisions'
+_DECISIONS_QUESTIONS = {
+    'stock': {'type': 'noul', 'instructions': '주가, 증시, 종목 추천, 증권사 전망, 기업 실적 등 투자 정보가 중심인 기사인가?'},
+    'offtopic': {'type': 'noul', 'instructions': '연예, 스포츠, 인사, 부고, 행사 홍보, 지역 소식, 제품 판촉처럼 '
+                                                 'ICT 기술·정책·표준화와 무관한 기사인가?'},
+    'value': {'type': 'score', 'instructions': 'ICT 표준화기관(TTA) 담당자에게 이 기사가 얼마나 중요한가?',
+              'criteria': ['무관함', '참고 가치가 낮은 일반 기사', '산업·기술 동향으로 참고할 만함',
+                           '정책·규제·주파수·표준화에 직접 관련된 중요 기사']},
+}
+
+
+def _decide_article(item: dict) -> tuple:
+    """(stock, offtopic, value). 선별 단계와 같은 정보(제목·요약)만 준다."""
+    resp = requests.post(
+        _DECISIONS_URL, timeout=20,
+        headers={'Authorization': f"Bearer {os.environ['PERPLEXITY_API_KEY'].strip()}"},
+        json={'model': DECISIONS_MODEL, 'questions': _DECISIONS_QUESTIONS,
+              'state': {'title': item.get('title') or '',
+                        'summary': _clean_text_hint(item.get('summary'))[:300]}})
+    resp.raise_for_status()
+    a = resp.json()['answers']
+    return a['stock']['noul'], a['offtopic']['noul'], a['value']['score']
+
+
+def _persist_decision_samples(analysis_cache: dict, sel_info: dict, link_unit: dict,
+                              retention_days: int = 90, time_limit: float = 90) -> int:
+    """분석한 기사를 Decisions로 다시 판정해 기록만 한다. 메일 발송 뒤에 부른다.
+
+    시간이 다 되거나 판정에 실패한 기사는 건너뛴다. Returns: 기록한 표본 수.
+    """
+    if not os.environ.get('PERPLEXITY_API_KEY', '').strip() or not CONFIG.get('decisions_shadow', True):
+        return 0
+    deadline = time.time() + time_limit
+
+    def _one(entry):
+        link, item = entry
+        started = time.time()
+        if started > deadline:
+            return link, None
+        try:
+            result = _decide_article(item)
+        except Exception as e:
+            log_warning(f"   [계측] Decisions 판정 실패: {type(e).__name__}")
+            result = None
+        time.sleep(max(0.0, 0.45 - (time.time() - started)))  # 4개 동시 → 초당 10건 한도 아래
+        return link, result
+
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        results = [(lnk, r) for lnk, r in ex.map(_one, analysis_cache.items()) if r]
+    scores = (sel_info or {}).get('selected_scores', {})
+    run_date = _now_kst().strftime('%Y-%m-%d')
+    with get_db_session() as s:
+        for link, (stock, offtopic, value) in results:
+            s.add(DecisionSample(
+                run_date=run_date, link=(link or '')[:1000], unit_id=link_unit.get(link), model=DECISIONS_MODEL,
+                stock=stock, offtopic=offtopic, value=value,
+                phase26_score=scores.get(link), was_selected=link in scores,
+                impact_level=(analysis_cache[link].get('impact_level') or 'Medium')[:10]))
+        cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=retention_days)
+        s.query(DecisionSample).filter(DecisionSample.run_ts < cutoff.replace(tzinfo=None)
+                                       ).delete(synchronize_session=False)
+        s.commit()
+    log_info(f"   [계측] Decisions 표본 {len(results)}/{len(analysis_cache)}개 기록")
+    return len(results)
+
+
 def _persist_and_check_run_stats(unit_cfgs: dict, stats_phase2: dict,
                                  unit_pools: dict, summary: dict,
                                  sel_info: dict) -> None:
@@ -8852,6 +8942,11 @@ def run_all_units_daily_optimized(ai_model: str = None) -> dict:
     # 섀도 시험은 기록하지 않는다 — 다음 날 비교 기준이 바뀌고 관리자에게 거짓 이상 알림이 간다
     if not shadow_mode():
         _persist_and_check_run_stats(unit_cfgs, _stats_pool_phase2, unit_pools, summary, _sel_info)
+        safe_execute(
+            lambda: _persist_decision_samples(analysis_cache, _sel_info, _link_unit),
+            error_msg="[계측] Decisions 표본 기록 실패",
+            default_return=None,
+        )
 
     # ── β·γ 인사이트 섀도 미리보기 — 관리자에게만 발송 (뉴스레터 무영향) ────────
     safe_execute(
