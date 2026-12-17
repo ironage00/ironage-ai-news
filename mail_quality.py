@@ -56,7 +56,9 @@ def fix_amount_units(analysis: str, source: str) -> str:
                 return match[0]
         elif re.search(rf"[$€£]\s?{re.escape(match[1])}(?![\d.,]*\d|[ \- ]?(?:trillion|tn|billion|bn|million|mn|m|b)\b)",
                        source, re.IGNORECASE):
-            return match[0]  # 원문에 정말 '8달러'가 있는 경우
+            return match[0]  # 원문에 정말 '$8'가 있는 경우
+        elif re.search(rf"(?<![\d.,]){re.escape(match[1])}\s?{currency.strip('* ')}", source):
+            return match[0]  # 한국어 원문에 '8달러'가 있는 경우
         gap = "" if eok or re.search(r"\s", currency) else " "
         return _korean_amount(number * 10**9) + gap + currency
 
@@ -117,6 +119,24 @@ def drop_same_event(articles: list) -> list:
         kept.append(article)
         facts.append(fact)
     return kept
+
+
+def source_text(articles: list) -> str:
+    """금액을 대조할 원문: 기사 제목과 본문."""
+    return "\n".join(f"{a.get('title') or ''}\n{a.get('content') or ''}" for a in articles)
+
+
+def fix_report(report: dict, articles: list) -> dict:
+    """보고서의 모든 문장에서 ** 표시를 떼고 외화 금액 단위를 원문과 대조해 고친다."""
+    text = json.dumps(report, ensure_ascii=False).replace("**", "")
+    return json.loads(fix_amount_units(text, source_text(articles)))
+
+
+def plain_markdown(text: str) -> str:
+    """구글 문서에 그대로 넣으면 기호로 보이는 마크다운(## 제목, **강조**, [글](주소))을 보통 글로 바꾼다."""
+    text = re.sub(r"\[([^\[\]]+)\]\(https?://(?:[^()\s]|\([^()\s]*\))*\)", r"\1", text or "")
+    text = re.sub(r"^[ \t]*#{1,6}[ \t]+", "", text, flags=re.MULTILINE)
+    return re.sub(r"\n{3,}", "\n\n", text.replace("**", "")).strip()
 
 
 def split_bold(text: str) -> tuple:

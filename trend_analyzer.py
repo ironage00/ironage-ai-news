@@ -23,6 +23,7 @@ import re
 from typing import List, Dict, Tuple, Optional
 from collections import Counter, defaultdict
 
+import mail_quality
 from news_engine import (
     log_info, log_warning, log_error,
     get_db_session, NewsArticle, IssueTracker, StandardizationGap,
@@ -185,6 +186,7 @@ def _build_news_summaries(articles: List[Dict], enriched: set, snippet_len: int 
 # 제안 단계를 확정처럼 읽히게 쓴 문장이 있었다.
 FIGURE_RULES = """- related_articles에는 본문에 쓴 수치가 실제로 나온 기사를 먼저 넣을 것
 - 수치에는 기사에 적힌 대상·기간·범위를 함께 쓸 것 (예: 5개 사업자의 2025년 합계). 일부의 수치를 전체 수치처럼 쓰지 말 것
+- 영어 금액은 1 million = 100만, 1 billion = 10억, 1 trillion = 1조로 옮길 것 (예: $15 billion → 150억 달러)
 - 제안·권고·계획·목표는 그 단계를 밝히고, 확정되거나 시행된 일처럼 쓰지 말 것. 기업이 스스로 밝힌 성능은 기업 발표임을 밝힐 것"""
 
 # GPT-4o 입력 한도(토큰). 입력 + 출력(max_tokens)이 이 값을 넘으면 400 오류로 분석 전체가 실패한다.
@@ -470,6 +472,7 @@ def analyze_weekly_trends(articles: List[Dict]) -> Dict:
             'statistics': stats
         }
 
+    analysis_result = mail_quality.fix_report(analysis_result, articles)
     analysis_result['statistics'] = stats
     analysis_result['title_link_map'] = title_link_map
 
@@ -634,6 +637,7 @@ def analyze_monthly_trends(articles: List[Dict]) -> Dict:
             'statistics': stats
         }
 
+    analysis_result = mail_quality.fix_report(analysis_result, articles)
     analysis_result['statistics'] = stats
     analysis_result['title_link_map'] = title_link_map
 
