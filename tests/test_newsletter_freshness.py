@@ -87,5 +87,5 @@ def test_unit_pick_filters_and_preview_compares():
     assert ne.extra_preview_lines({}, {}, "off") == []
 
 
-def test_extra_articles_stay_out_of_mail_by_default():
-    assert ne.CONFIG.get("newsletter_ai_extra", "shadow") == "shadow"
+def test_extra_articles_go_into_mail_by_default():
+    assert ne.CONFIG.get("newsletter_ai_extra", "shadow") == "active"
