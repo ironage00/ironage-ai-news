@@ -51,3 +51,49 @@ def test_filter_pipeline_semantics():
     ]
     kept = [a for a in analyzed if _impact_at_least(a.get('impact_level'), 'High')]
     assert [a['link'] for a in kept] == ['a', 'b']
+
+
+# --- Medium 예외: AI 선별 점수가 기준 이상이면 저장·게재 (2026-12-18) ---
+from news_engine import _passes_store_gate, _pick_unit_articles
+
+
+def test_store_gate_high_always_passes():
+    assert _passes_store_gate('High', None, 'High', 3) is True
+    assert _passes_store_gate('Critical', 1, 'High', 3) is True
+
+
+def test_store_gate_medium_needs_score():
+    assert _passes_store_gate('Medium', 3, 'High', 3) is True
+    assert _passes_store_gate('Medium', 5, 'High', 3) is True
+    assert _passes_store_gate('Medium', 2, 'High', 3) is False
+    assert _passes_store_gate('Medium', None, 'High', 3) is False   # 선별 안 된 기사
+
+
+def test_store_gate_low_never_by_score():
+    assert _passes_store_gate('Low', 5, 'High', 3) is False
+
+
+def test_store_gate_zero_turns_off_exception():
+    assert _passes_store_gate('Medium', 5, 'High', 0) is False
+
+
+def test_store_gate_default_reads_config(monkeypatch):
+    import news_engine
+    monkeypatch.setitem(news_engine.CONFIG, 'newsletter_medium_min_score', 4)
+    assert _passes_store_gate('Medium', 3) is False
+    assert _passes_store_gate('Medium', 4) is True
+
+
+def test_unit_pick_includes_scored_medium_after_high():
+    cache = {
+        'h': {'link': 'h', 'title': 'EU 6G 연구에 2억 유로 투자', 'impact_level': 'High', 'keywords': ['6G']},
+        'm5': {'link': 'm5', 'title': '콜로라도 AI 법 1월 시행', 'impact_level': 'Medium', '_sel_score': 5,
+               'keywords': ['AI 법']},
+        'm2': {'link': 'm2', 'title': '스타트업 투자 유치', 'impact_level': 'Medium', '_sel_score': 2,
+               'keywords': ['투자']},
+    }
+    cands = [{'link': k} for k in cache]
+    picked = _pick_unit_articles(cands, cache, 3, 'High', '시험단')
+    links = [a['link'] for a in picked]
+    assert links[0] == 'h'
+    assert 'm5' in links and 'm2' not in links
