@@ -1848,7 +1848,7 @@ def load_config():
         # 0이면 끔(High 이상만).
         'newsletter_medium_min_score': 3,
         # 키워드 상위 50건 밖의 AI 선별 기사를 단 메일에 넣을지: shadow=실행 요약에 비교만 / active=메일 반영 / off
-        'newsletter_ai_extra': 'shadow',
+        'newsletter_ai_extra': 'active',  # 2026-12-18 사용자 승인으로 켬
     }
     
     if config_file.exists():
