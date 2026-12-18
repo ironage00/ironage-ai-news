@@ -1843,6 +1843,10 @@ def load_config():
         # 분석은 전량 수행되나 Medium 이하는 DB 미저장(포털·RAG·주간리포트도 청결) +
         # 뉴스레터 미게재. 'Low'로 두면 전량 저장·게재(필터 해제).
         'newsletter_min_impact': 'High',
+        # Medium 기사도 AI 선별 점수(1~5)가 이 값 이상이면 저장·게재(2026-12-18).
+        # Gemini는 주 AI 법·EU 규칙안 같은 규제 기사도 Medium으로 매겨, High만 받으면 놓친다.
+        # 0이면 끔(High 이상만).
+        'newsletter_medium_min_score': 3,
         # 키워드 상위 50건 밖의 AI 선별 기사를 단 메일에 넣을지: shadow=실행 요약에 비교만 / active=메일 반영 / off
         'newsletter_ai_extra': 'shadow',
     }
@@ -8439,6 +8443,24 @@ def _impact_at_least(level: Optional[str], min_level: str = 'High') -> bool:
     return lv >= floor
 
 
+def _passes_store_gate(level: Optional[str], sel_score, min_level: str = 'High',
+                       medium_min_score=None) -> bool:
+    """저장·메일 관문: 영향도 기준 이상이거나, Medium이면서 AI 선별 점수가 기준 이상.
+
+    medium_min_score를 안 주면 CONFIG.newsletter_medium_min_score(기본 3). 0이면 Medium 예외 끔.
+    선별되지 않은 기사(점수 없음)는 Medium 예외를 받지 못한다.
+    """
+    if _impact_at_least(level, min_level):
+        return True
+    if medium_min_score is None:
+        medium_min_score = CONFIG.get('newsletter_medium_min_score', 3)
+    try:
+        need, got = int(medium_min_score or 0), int(sel_score)
+    except (TypeError, ValueError):
+        return False
+    return need > 0 and str(level or '').strip().lower() == 'medium' and got >= need
+
+
 # 표준화 연계성 신호용 — 표준기구 언급 탐지 (2026-08-05, 단 내부 노출 순위 재정렬).
 _STANDARD_BODIES = [
     '3GPP', 'ITU', 'ITU-R', 'ITU-T', 'IEEE', 'ETSI', 'MPEG', 'oneM2M',
@@ -8454,7 +8476,7 @@ def _is_mail_excluded(article: dict) -> bool:
 def _pick_unit_articles(candidates: list, analysis_cache: dict, uid, min_impact: str, display: str) -> list:
     """단 메일에 실을 기사: 중요도·주식 기사를 거르고 순위를 매겨 20건까지, 같은 주제는 1건만."""
     kept = [analysis_cache[it['link']] for it in candidates if it['link'] in analysis_cache]
-    kept = [a for a in kept if _impact_at_least(a.get('impact_level'), min_impact)]
+    kept = [a for a in kept if _passes_store_gate(a.get('impact_level'), a.get('_sel_score'), min_impact)]
     news = [a for a in kept if not _is_mail_excluded(a)]
     if len(news) < len(kept):
         log_info(f"   {display}: 주식·실적·유료 보도자료 {len(kept) - len(news)}건 메일 제외")
@@ -8741,6 +8763,7 @@ def run_all_units_daily_optimized(ai_model: str = None) -> dict:
     # 저장 이전에 판정되므로 Supabase(포털·RAG·주간리포트 소스)엔 아예 남기지 않는다.
     # CONFIG.newsletter_min_impact='Low'로 두면 전량 저장(필터 해제).
     _min_impact = CONFIG.get('newsletter_min_impact', 'High')
+    _sel_scores = (_sel_info or {}).get('selected_scores', {}) or {}
 
     def _analyze_one(orig_item: dict):
         item = dict(orig_item)
@@ -8754,7 +8777,9 @@ def run_all_units_daily_optimized(ai_model: str = None) -> dict:
             item['analysis_result'] = analysis
             # 중요도 게이트 — Critical/High만 DB에 저장(Medium 이하는 쓰레기라 미저장).
             # impact_level은 analyze_news_with_ai가 item에 세팅함(파싱실패 시 'Medium').
-            item['_stored'] = _impact_at_least(item.get('impact_level'), _min_impact)
+            # Medium이라도 AI 선별 점수가 기준(기본 3) 이상이면 저장한다.
+            item['_sel_score'] = _sel_scores.get(item['link'])
+            item['_stored'] = _passes_store_gate(item.get('impact_level'), item['_sel_score'], _min_impact)
             if item['_stored']:
                 # Phase C1: 여기서만 DB에 삽입/갱신 — 분석+중요도까지 통과한 기사만 저장.
                 # 단 배정 재검토(reclassify)는 _upsert 내부에서 own-write에만 수행한다.
@@ -8790,9 +8815,12 @@ def run_all_units_daily_optimized(ai_model: str = None) -> dict:
     # 중요도 게이트 집계 — Medium 이하(미저장) 건수 리포트
     _stored_n = sum(1 for v in analysis_cache.values() if v.get('_stored'))
     _gated_n = len(analysis_cache) - _stored_n
-    if _gated_n:
-        log_info(f"   중요도 게이트(≥{_min_impact}): 분析 {len(analysis_cache)}개 중 "
-                 f"{_gated_n}개(Medium 이하)는 DB 미저장·뉴스레터 제외, {_stored_n}개 저장")
+    _medium_n = sum(1 for v in analysis_cache.values()
+                    if v.get('_stored') and str(v.get('impact_level') or '').lower() == 'medium')
+    if _gated_n or _medium_n:
+        log_info(f"   중요도 게이트(≥{_min_impact}, Medium은 선별점수 "
+                 f"{CONFIG.get('newsletter_medium_min_score', 3)} 이상): 분析 {len(analysis_cache)}개 중 "
+                 f"{_gated_n}개 DB 미저장·뉴스레터 제외, {_stored_n}개 저장(그중 Medium {_medium_n}개)")
 
     # 섀도 계측 — 선별점수 × impact_level 상관 표본 적재 (best-effort, 파이프라인 무영향)
     safe_execute(
