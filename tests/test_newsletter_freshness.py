@@ -89,3 +89,26 @@ def test_unit_pick_filters_and_preview_compares():
 
 def test_extra_articles_go_into_mail_by_default():
     assert ne.CONFIG.get("newsletter_ai_extra", "shadow") == "active"
+
+
+def _kw(article, *terms):
+    article["extracted_keywords"] = json.dumps({"keywords": [{"term": t} for t in terms]}, ensure_ascii=False)
+    return article
+
+
+def test_extras_never_push_out_existing_articles():
+    current = [_kw(_article(f"기존 {i}", i, level="High"), f"주제{i}") for i in range(3)]
+    extras = [_kw(_article(f"보충 {i}", 100 + i, level="Critical"), f"보충주제{i}") for i in range(8)]
+    out = ne._append_unit_extras(current, extras)
+    assert out[:3] == current  # 등급이 높아도 기존 기사 앞으로 가지 않는다
+    assert [a["title"] for a in out[3:]] == [f"보충 {i}" for i in range(5)]  # 최대 5건
+
+
+def test_extras_fill_only_up_to_twenty_and_skip_same_topic():
+    full = [_kw(_article(f"기존 {i}", i), f"주제{i}") for i in range(18)]
+    extras = [_kw(_article("같은 주제", 200), "주제0"), _kw(_article("새 소식 1", 201), "새1"),
+              _kw(_article("새 소식 2", 202), "새2"), _kw(_article("새 소식 3", 203), "새3")]
+    out = ne._append_unit_extras(full, extras)
+    assert len(out) == 20 and [a["title"] for a in out[18:]] == ["새 소식 1", "새 소식 2"]
+    assert ne._append_unit_extras(full + full[:2], extras) == full + full[:2]
+    assert ne._append_unit_extras(full, []) == full
