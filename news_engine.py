@@ -8487,6 +8487,19 @@ def _pick_unit_articles(candidates: list, analysis_cache: dict, uid, min_impact:
     return picked
 
 
+def _append_unit_extras(current: list, extras: list, limit: int = 5, cap: int = 20) -> list:
+    """보충 기사는 기존 목록 뒤에만 붙인다(2026-12-21). 기존 기사를 밀어내지 않고,
+    기존 기사와 같은 소식은 빼고, 단별 최대 limit건·전체 cap건까지."""
+    room = min(limit, cap - len(current))
+    if room <= 0 or not extras:
+        return list(current)
+    have = {a['link'] for a in current}
+    merged = mail_quality.drop_same_event(
+        _dedup_analyzed_by_keywords(list(current) + [a for a in extras if a['link'] not in have], threshold=0.30))
+    added = [a for a in merged if a['link'] not in have][:room]
+    return list(current) + added
+
+
 def extra_preview_lines(preview: dict, names: dict, mode: str) -> list:
     """Actions 요약: AI가 고른 기사를 후보에 넣으면 단별 메일이 어떻게 바뀌는지(제목 비교)."""
     if not preview:
@@ -8847,9 +8860,11 @@ def run_all_units_daily_optimized(ai_model: str = None) -> dict:
         _pool = unit_pools.get(_uid, [])
         _current = _pick_unit_articles(_pool[:_TOP], analysis_cache, _uid, _min_impact, _udata['display'])
         if _extra_mode in ('shadow', 'active'):
-            # 키워드 점수 상위 50건 밖이라도 AI가 고른 기사는 후보에 넣는다(2026-12-17).
-            _wide = _pool[:_TOP] + [it for it in _pool[_TOP:] if it['link'] in _selected_links]
-            _proposed = _pick_unit_articles(_wide, analysis_cache, _uid, _min_impact, _udata['display'] + '(보충안)')
+            # 키워드 점수 상위 50건 밖이라도 AI가 고른 기사는 보충한다(2026-12-17).
+            # 2026-12-21: 보충 기사가 순위 경쟁으로 기존 기사를 밀어내던 문제 — 뒤에만 붙인다(최대 5건).
+            _extras = [it for it in _pool[_TOP:] if it['link'] in _selected_links]
+            _extra_picked = _pick_unit_articles(_extras, analysis_cache, _uid, _min_impact, _udata['display'] + '(보충)')
+            _proposed = _append_unit_extras(_current, _extra_picked)
             _extra_preview[_uid] = (_current, _proposed)
             if _extra_mode == 'active':
                 _current = _proposed
