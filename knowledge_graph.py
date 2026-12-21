@@ -242,9 +242,16 @@ def detect_surge_entities(
     tech_synonyms: Optional[Dict] = None,
     threshold: float = 0.5,
     min_current: int = 2,
+    min_new: int = 3,
 ) -> List[Dict]:
     """
     전 기간 대비 등장 횟수가 threshold 이상 급증한 엔티티 목록 반환.
+
+    순위는 증가한 기사 수(이번 기간 - 이전 기간)가 큰 순서다. 예전에는 증가율 순이라
+    지난 기간에 0회였던 이름이 2회만 나와도 '무한대'로 맨 위에 올랐다
+    (2026-12-21 주간: 비자·마스터카드·JP모건이 같은 금융 기사 2건에서 함께 뽑힘).
+    - 이전 기간에 없던 새 이름은 min_new회 이상 나와야 급등으로 본다.
+    - 정확히 같은 기사들에서만 나온 이름들은 한 이야기이므로 첫 번째 하나만 남긴다.
 
     Returns list of {name, node_type, prev_count, curr_count, pct_change}
     """
@@ -252,7 +259,7 @@ def detect_surge_entities(
 
     def count_entities(news_list):
         counts: Dict[str, Dict] = {}
-        for article in news_list:
+        for idx, article in enumerate(news_list):
             companies, techs, countries = _parse_entities(article, tech_synonyms)
             for name, ntype in (
                 [(c, 'company') for c in companies] +
@@ -260,7 +267,10 @@ def detect_surge_entities(
                 [(co, 'country') for co in countries]
             ):
                 if name not in counts:
-                    counts[name] = {'node_type': ntype, 'count': 0}
+                    counts[name] = {'node_type': ntype, 'count': 0, 'articles': set()}
+                if idx in counts[name]['articles']:
+                    continue
+                counts[name]['articles'].add(idx)
                 counts[name]['count'] += 1
         return counts
 
@@ -274,6 +284,8 @@ def detect_surge_entities(
             continue
         prev = prev_counts.get(name, {}).get('count', 0)
         if prev == 0:
+            if curr < min_new:
+                continue
             pct = float('inf')
         else:
             pct = (curr - prev) / prev
@@ -285,9 +297,19 @@ def detect_surge_entities(
                 'prev_count': prev,
                 'curr_count': curr,
                 'pct_change': pct,
+                '_articles': frozenset(info['articles']),
             })
 
-    return sorted(surges, key=lambda x: -x['pct_change'])
+    surges.sort(key=lambda x: (-(x['curr_count'] - x['prev_count']), -x['curr_count'], x['name']))
+    seen_sets = set()
+    result = []
+    for s_ in surges:
+        arts = s_.pop('_articles')
+        if arts in seen_sets:
+            continue
+        seen_sets.add(arts)
+        result.append(s_)
+    return result
 
 
 # ==============================================================================
