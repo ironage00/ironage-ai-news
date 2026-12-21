@@ -7613,6 +7613,21 @@ def _keyword_hit(kw_lower: str, title_lower: str) -> bool:
     return kw_lower in title_lower
 
 
+def _keyword_hit_lines(keywords: list, titles: list, top: int = 8) -> list:
+    """단 키워드별로 오늘 제목 몇 건에 걸렸는지 → 로그 줄. 키워드 조정 근거용.
+
+    많이 걸린 키워드 상위와, 하나도 안 걸린 키워드 수를 보여준다.
+    """
+    lowered = [t.lower() for t in titles]
+    hits = [(kw, sum(1 for t in lowered if _keyword_hit(kw, t))) for kw in keywords]
+    hit = sorted([h for h in hits if h[1]], key=lambda h: -h[1])
+    if not hits:
+        return []
+    lines = ["     키워드 %d개 중 %d개 적중: %s" % (
+        len(hits), len(hit), ', '.join(f"{k} {n}" for k, n in hit[:top]) or '없음')]
+    return lines
+
+
 def _classify_article_to_units(title: str, unit_kw_map: dict) -> dict:
     """기사 제목을 단별 키워드로 매칭하여 매칭 횟수 반환.
 
@@ -8473,6 +8488,24 @@ def _is_mail_excluded(article: dict) -> bool:
     return is_stock_title(article.get('title')) or mail_quality.is_paid_market_report(article)
 
 
+def _summarize_dropped(dropped: list, top: int = 5) -> list:
+    """분석에서 빠진 기사 목록 → 로그 줄. 이유별 건수와, 본문 추출 실패가 잦은 사이트.
+
+    dropped: [(이유, 링크, 제목), ...]
+    """
+    from collections import Counter
+    from urllib.parse import urlparse
+    if not dropped:
+        return []
+    by_reason = Counter(r for r, _, _ in dropped)
+    lines = ["   분析 제외 %d건: %s" % (len(dropped), ', '.join(f"{r} {n}" for r, n in by_reason.most_common()))]
+    hosts = Counter((urlparse(l).hostname or '?').removeprefix('www.')
+                    for r, l, _ in dropped if r == '본문 추출 실패')
+    if hosts:
+        lines.append("     본문 추출 실패 사이트: " + ', '.join(f"{h} {n}" for h, n in hosts.most_common(top)))
+    return lines
+
+
 def _pick_unit_articles(candidates: list, analysis_cache: dict, uid, min_impact: str, display: str) -> list:
     """단 메일에 실을 기사: 중요도·주식 기사를 거르고 순위를 매겨 20건까지, 같은 주제는 1건만."""
     kept = [analysis_cache[it['link']] for it in candidates if it['link'] in analysis_cache]
@@ -8684,6 +8717,8 @@ def run_all_units_daily_optimized(ai_model: str = None) -> dict:
             ]
             unit_pools[uid] = pool + extra[:20]
         log_info(f"   {unit_cfgs[uid]['display']}: {len(unit_pools[uid])}개")
+        for _line in _keyword_hit_lines(unit_kw_map.get(uid, []), [it['title'] for it in global_pool]):
+            log_info(_line)
 
     # 표준기획단 보강 — ICT 표준화 "기획·정책"을 다루는 단 특성상 타 3개 단의 핵심
     # 이슈를 정책 관점에서 참고할 가치가 있고, 만성적으로 후보가 적음(사용자 확인).
@@ -8778,14 +8813,20 @@ def run_all_units_daily_optimized(ai_model: str = None) -> dict:
     _min_impact = CONFIG.get('newsletter_min_impact', 'High')
     _sel_scores = (_sel_info or {}).get('selected_scores', {}) or {}
 
+    # 분석에서 빠진 기사와 이유 — 예전엔 로그 없이 사라졌다(하루 약 30건).
+    # list.append는 스레드 사이에서 안전하다.
+    _dropped: list = []
+
     def _analyze_one(orig_item: dict):
         item = dict(orig_item)
         try:
             item['content'] = get_article_content(item['link'])
             if _is_extraction_failed(item['content']):
+                _dropped.append(('본문 추출 실패', item['link'], item.get('title', '')))
                 return None
             analysis = analyze_news_with_ai(item, ai_model=ai_model)
             if not is_valid_analysis(analysis):
+                _dropped.append(('분석 결과 무효', item['link'], item.get('title', '')))
                 return None
             item['analysis_result'] = analysis
             # 중요도 게이트 — Critical/High만 DB에 저장(Medium 이하는 쓰레기라 미저장).
@@ -8807,6 +8848,7 @@ def run_all_units_daily_optimized(ai_model: str = None) -> dict:
             return item
         except Exception as _e:
             log_warning(f"분析 실패: {item.get('title','')[:40]} -- {_e}")
+            _dropped.append(('오류', item.get('link', ''), item.get('title', '')))
             return None
 
     analysis_cache: dict = {}
@@ -8824,6 +8866,8 @@ def run_all_units_daily_optimized(ai_model: str = None) -> dict:
                 if _done % 10 == 0:
                     log_info(f"  분析 완료 {_done}/{len(unique_candidates)}")
     log_info(f"   분析 캐시 {len(analysis_cache)}개 완성")
+    for _line in _summarize_dropped(_dropped):
+        log_info(_line)
 
     # 중요도 게이트 집계 — Medium 이하(미저장) 건수 리포트
     _stored_n = sum(1 for v in analysis_cache.values() if v.get('_stored'))
