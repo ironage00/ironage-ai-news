@@ -24,6 +24,10 @@ from typing import List, Dict, Tuple, Optional
 from collections import Counter, defaultdict
 
 import mail_quality
+
+# 구글 API 일시 오류(5xx·429) 때 googleapiclient 가 간격을 늘려 가며 다시 보내는 횟수.
+# 2026-12-28 주간 보고서가 드라이브 503 한 번에 문서·메일을 모두 놓쳤다.
+GOOGLE_API_RETRIES = 4
 from news_engine import (
     log_info, log_warning, log_error,
     get_db_session, NewsArticle, IssueTracker, StandardizationGap,
@@ -744,7 +748,7 @@ def generate_trend_report_doc(analysis_result: Dict, report_type: str = 'weekly'
             },
             supportsAllDrives=True,
             fields='id',
-        ).execute()
+        ).execute(num_retries=GOOGLE_API_RETRIES)
         doc_id = _f['id']
         doc_url = f"https://docs.google.com/document/d/{doc_id}/edit"
 
@@ -928,7 +932,7 @@ def generate_trend_report_doc(analysis_result: Dict, report_type: str = 'weekly'
         docs_service.documents().batchUpdate(
             documentId=doc_id,
             body={'requests': blocks[::-1]}
-        ).execute()
+        ).execute(num_retries=GOOGLE_API_RETRIES)
 
         # 공유 설정 (공유 드라이브 파일은 supportsAllDrives=True 필수)
         try:
@@ -936,7 +940,7 @@ def generate_trend_report_doc(analysis_result: Dict, report_type: str = 'weekly'
                 fileId=doc_id,
                 body={'type': 'anyone', 'role': 'reader'},
                 supportsAllDrives=True,
-            ).execute()
+            ).execute(num_retries=GOOGLE_API_RETRIES)
         except Exception as pe:
             log_warning(f"  ⚠️ 공유 설정 실패 (문서는 생성됨): {pe}")
 

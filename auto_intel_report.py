@@ -317,6 +317,7 @@ def node_append_to_doc(state: Dict) -> Dict:
     _log(state, "[6/7] 급등 엔티티 심층 분석 섹션 추가 중...")
     try:
         from news_engine import get_google_docs_service
+        from trend_analyzer import GOOGLE_API_RETRIES
         docs_service, _ = get_google_docs_service()
 
         # 급등 섹션 텍스트 구성
@@ -368,7 +369,7 @@ def node_append_to_doc(state: Dict) -> Dict:
                     }
                 ]
             }
-        ).execute()
+        ).execute(num_retries=GOOGLE_API_RETRIES)
 
         _log(state, "  ✅ 급등 분석 섹션 Google Doc에 추가 완료")
 

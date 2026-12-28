@@ -494,7 +494,8 @@ def answer_with_rag(
 
     if articles is not None:
         # 부르는 쪽이 근거 기사를 이미 알고 있으면 검색하지 않는다.
-        merged: List[Dict] = [{**a, 'title': _clean_title(a.get('title') or '')} for a in articles]
+        merged: List[Dict] = [{**a, 'title': _clean_title(a.get('title') or ''), 'search_type': 'given'}
+                              for a in articles]
     else:
         # ① 미임베딩 기사 처리 (최대 50개씩)
         embed_unprocessed_articles(limit=EMBED_BATCH_SIZE)
@@ -544,7 +545,10 @@ def answer_with_rag(
 
     n_emb = sum(1 for r in ctx_articles if r.get('search_type') == 'embedding')
     n_kw  = sum(1 for r in ctx_articles if r.get('search_type') == 'keyword')
-    log_info(f"  ✅ 컨텍스트 구성: 총 {len(ctx_articles)}건 (임베딩:{n_emb} / 키워드:{n_kw})")
+    if articles is not None:
+        log_info(f"  ✅ 컨텍스트 구성: 넘겨받은 기사 {len(ctx_articles)}건 (검색 생략)")
+    else:
+        log_info(f"  ✅ 컨텍스트 구성: 총 {len(ctx_articles)}건 (임베딩:{n_emb} / 키워드:{n_kw})")
 
     prompt = f"""당신은 TTA(한국정보통신기술협회) ICT 분석 전문가입니다.
 아래 {len(ctx_articles)}개 뉴스 기사를 **빠짐없이 모두** 참고하여 질문에 포괄적으로 답하십시오.
